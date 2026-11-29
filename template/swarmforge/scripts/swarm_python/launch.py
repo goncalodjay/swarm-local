@@ -27,19 +27,48 @@ def _extra_args_prefix(row: RoleRow) -> str:
 HELPER_NAMES = ("ready_for_next", "done_with_current", "swarm_handoff")
 
 
-def write_posix_helper_wrappers(bin_dir: Path, script_dir: Path) -> None:
-    """Bare-name entry points (`ready_for_next`) for POSIX shells. Windows gets
-    them as `.cmd` shims next to the scripts; elsewhere they are generated here
-    (executable, untracked) so the prompts can use one name on every OS."""
+def to_msys_path(path) -> str:
+    """Turn a Windows drive path into `/c/dev/x`, the form Git Bash accepts anywhere
+    in a command, including inside a `:`-separated PATH where `C:` would be split."""
+    text = str(path).replace("\\", "/")
+    if len(text) >= 2 and text[1] == ":" and text[0].isalpha():
+        return f"/{text[0].lower()}{text[2:]}"
+    return text
+
+
+def _write_wrapper(wrapper: Path, body: str) -> None:
+    """Idempotent and atomic: a relaunch must not truncate a wrapper another
+    pane is executing, so write a temp file and swap it in only on change."""
+    try:
+        if wrapper.read_bytes() == body.encode("utf-8"):
+            wrapper.chmod(0o755)
+            return
+    except OSError:
+        pass
+    tmp = wrapper.with_name(f".{wrapper.name}.{os.getpid()}.tmp")
+    tmp.write_text(body, encoding="utf-8", newline="\n")
+    tmp.chmod(0o755)
+    os.replace(tmp, wrapper)
+
+
+def write_posix_helper_wrappers(bin_dir: Path, script_dir: Path, run_with_bash: bool = False) -> None:
+    """Bare-name entry points (`ready_for_next`) for bash. PowerShell/cmd get
+    them as `.cmd` shims next to the scripts, but Git Bash never resolves a
+    `.cmd` for a bare name, so the wrappers are generated here (untracked) on
+    every OS. With `run_with_bash` (Windows) the wrapper runs the script through
+    `bash` instead of relying on its exec bit or shebang."""
     bin_dir.mkdir(parents=True, exist_ok=True)
     for name in HELPER_NAMES:
         wrapper = bin_dir / name
-        wrapper.write_text(
-            "#!/usr/bin/env bash\nexec "
-            f'{shell_quote(str(script_dir / (name + ".sh")))} "$@"\n',
-            encoding="utf-8", newline="\n",
-        )
-        wrapper.chmod(0o755)
+        if run_with_bash:
+            target = shell_quote(to_msys_path(script_dir / (name + ".sh")))
+            body = f'#!/usr/bin/env bash\nexec "${{BASH:-bash}}" {target} "$@"\n'
+        else:
+            body = (
+                "#!/usr/bin/env bash\nexec "
+                f'{shell_quote(str(script_dir / (name + ".sh")))} "$@"\n'
+            )
+        _write_wrapper(wrapper, body)
 
 
 def _grok_wants_auto_approve(row: RoleRow) -> bool:
@@ -130,21 +159,32 @@ def build_launch_command(ctx, index: int, row: RoleRow, session: SessionPlan | N
     if agent == "kiro-cli" and not (session is not None and session.session_id):
         resuming = False  # nothing recorded to continue: start fresh with the full prompt
 
-    helper_bin = ""
-    if os.name != "nt":
-        bin_dir = ctx.state_dir / "bin" / role
-        write_posix_helper_wrappers(bin_dir, role_script_dir)
-        helper_bin = f"{shell_quote(str(bin_dir))}:"
+    on_windows = os.name == "nt"
+    bin_dir = ctx.state_dir / "bin" / role
+    write_posix_helper_wrappers(bin_dir, role_script_dir, run_with_bash=on_windows)
+    if on_windows:
+        # Git Bash splits a raw drive-letter PATH entry at the colon, so every entry
+        # goes in as `/c/...`. Script dir (with its `.cmd` shims, found by
+        # PowerShell/cmd through PATHEXT) comes before the extensionless
+        # wrappers, which only Git Bash falls through to.
+        def pq(path):
+            return shell_quote(to_msys_path(path))
+        helper_path = f"{pq(role_script_dir)}:{pq(bin_dir)}:{pq(role_tool_bin)}:"
+        project_path = pq(ctx.working_dir)
+    else:
+        helper_path = (f"{shell_quote(str(bin_dir))}:{shell_quote(str(role_script_dir))}:"
+                       f"{shell_quote(str(role_tool_bin))}:")
+        project_path = shell_quote(str(ctx.working_dir))
 
     base = (
         f"export SWARMFORGE_ROLE={shell_quote(role)} && "
         f"export ENGRAM_PROJECT={shell_quote(ctx.working_dir.name)} && "
         + "".join(f"export {k}={shell_quote(v)} && " for k, v in UTF8_ENV.items())
-        + f"export PATH={helper_bin}{shell_quote(str(role_script_dir))}:"
-        f"{shell_quote(str(role_tool_bin))}:$PATH:"
+        + f"export PATH={helper_path}"
+        "$PATH:"
         # The project root holds the `swarm` entry point (plan, stop...). It goes
         # LAST so nothing in the project can shadow a system command.
-        f"{shell_quote(str(ctx.working_dir))} && "
+        f"{project_path} && "
         f"cd {shell_quote(str(role_worktree))} && "
     )
     if not resuming:
