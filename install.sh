@@ -441,10 +441,39 @@ EOF
   fi
 }
 
+# Windows: persist BIN_DIR in the USER Path (registry) via PowerShell. Not setx: it truncates at 1024 chars.
+ensure_path_windows() {
+  local win_dir
+  win_dir="$(cygpath -w "$BIN_DIR" 2>/dev/null)" || win_dir=""
+  if [ -z "$win_dir" ] || ! command -v powershell.exe >/dev/null 2>&1; then
+    warn "$BIN_DIR no está en el PATH. Agregalo para usar swarm-kura."
+    return 0
+  fi
+  if SWARM_KURA_BIN_WIN="$win_dir" powershell.exe -NoProfile -NonInteractive -Command '
+    $d = $env:SWARM_KURA_BIN_WIN.TrimEnd("\")
+    $cur = [Environment]::GetEnvironmentVariable("Path", "User")
+    if ($null -eq $cur) { $cur = "" }
+    $has = $cur -split ";" | Where-Object { $_.TrimEnd("\") -ieq $d }
+    if (-not $has) {
+      $new = if ($cur.Trim() -eq "") { $d } else { $cur.TrimEnd(";") + ";" + $d }
+      [Environment]::SetEnvironmentVariable("Path", $new, "User")
+    }
+  ' >/dev/null 2>&1; then
+    ok "PATH de usuario actualizado con $win_dir. Abrí una terminal NUEVA para que tome el cambio."
+  else
+    warn "No pude actualizar el PATH de usuario. Agregalo a mano en PowerShell:"
+    warn "  [Environment]::SetEnvironmentVariable('Path', [Environment]::GetEnvironmentVariable('Path','User') + ';$win_dir', 'User')"
+  fi
+}
+
 ensure_path() {
   case ":$PATH:" in *":$BIN_DIR:"*) return 0 ;; esac
-  if [ "$MODIFY_PATH" = 0 ] || [ "$OS" = windows ]; then
+  if [ "$MODIFY_PATH" = 0 ]; then
     warn "$BIN_DIR no está en el PATH. Agregalo para usar swarm-kura."
+    return 0
+  fi
+  if [ "$OS" = windows ]; then
+    ensure_path_windows
     return 0
   fi
   local line="export PATH=\"$BIN_DIR:\$PATH\"" rc files="" shell_name
