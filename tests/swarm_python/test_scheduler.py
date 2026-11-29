@@ -5,6 +5,7 @@ Run from the repo root:  python3 -m unittest discover -s tests/swarm_python
 """
 
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -22,7 +23,7 @@ from swarm_python import agent_state, scheduler as sched  # noqa: E402
 from swarm_python.config import RoleRow  # noqa: E402
 from swarm_python.env import shell_quote  # noqa: E402
 from swarm_python.entrypoints import handoffd  # noqa: E402
-from swarm_python.launch import build_launch_command  # noqa: E402
+from swarm_python.launch import HELPER_NAMES, build_launch_command, to_msys_path  # noqa: E402
 from swarm_python.paths import build_context  # noqa: E402
 from swarm_python.sessions import RESUME_PROMPT, SessionPlan, find_kiro_session, plan_session  # noqa: E402
 
@@ -823,6 +824,20 @@ class SessionPlanTest(unittest.TestCase):
         self.assertNotEqual(a.session_id, b.session_id)
 
 
+def _git_bash_exe():
+    git = shutil.which("git")
+    if git:
+        for rel in ("../bin/bash.exe", "../../bin/bash.exe"):
+            candidate = (Path(git).resolve().parent / rel).resolve()
+            if candidate.exists():
+                return candidate
+    return None
+
+
+# Resolved at import: setUp patches shutil.which process-wide.
+GIT_BASH = _git_bash_exe()
+
+
 class LaunchCommandTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -899,7 +914,8 @@ class LaunchCommandTest(unittest.TestCase):
 
     def test_project_root_is_last_on_path_so_agents_can_run_swarm(self):
         cmd = self.command("claude", SessionPlan("u-1", resume=False))
-        self.assertIn(f":$PATH:{shell_quote(str(self.root))} &&", cmd)
+        root = to_msys_path(self.root) if os.name == "nt" else str(self.root)
+        self.assertIn(f":$PATH:{shell_quote(root)} &&", cmd)
 
     def test_prompt_is_read_with_bash_builtin_not_cat(self):
         for agent in ["claude", "codex", "copilot", "grok", "opencode", "kiro-cli"]:
@@ -1002,6 +1018,68 @@ class LaunchCommandTest(unittest.TestCase):
             self.assertIn("agent-exit role=coder exit_code=", cmd)
             self.assertEqual(cmd.count("exit_code=$?"), 1)
             self.assertTrue(cmd.endswith("; exit $exit_code"))
+
+    def launch_as(self, os_name):
+        class FakeOs:
+            name = os_name
+            def __getattr__(self, attr):
+                return getattr(os, attr)
+        with mock.patch("swarm_python.launch.os", FakeOs()):
+            return self.claude_cmd(0)
+
+    def test_windows_launch_writes_bash_wrappers_and_puts_script_dir_first(self):
+        cmd = self.launch_as("nt")
+        bin_dir = self.ctx.state_dir / "bin" / "coder"
+        entries = [shell_quote(to_msys_path(p)) for p in (
+            SCRIPTS, bin_dir, self.root / ".swarmforge" / "toolchain" / "bin")]
+        self.assertIn("export PATH=" + ":".join(entries) + f":$PATH:{shell_quote(to_msys_path(self.root))} &&", cmd)
+        for name in HELPER_NAMES:
+            body = (bin_dir / name).read_text(encoding="utf-8")
+            target = shell_quote(to_msys_path(SCRIPTS / f"{name}.sh"))
+            self.assertEqual(body, f'#!/usr/bin/env bash\nexec "${{BASH:-bash}}" {target} "$@"\n')
+            self.assertTrue((SCRIPTS / f"{name}.sh").is_file(), name)
+
+    def test_posix_launch_keeps_wrappers_first_and_execs_the_script(self):
+        cmd = self.launch_as("posix")
+        bin_dir = self.ctx.state_dir / "bin" / "coder"
+        self.assertIn(f"export PATH={shell_quote(str(bin_dir))}:{shell_quote(str(SCRIPTS))}:", cmd)
+        for name in HELPER_NAMES:
+            body = (bin_dir / name).read_text(encoding="utf-8")
+            self.assertEqual(body, f'#!/usr/bin/env bash\nexec {shell_quote(str(SCRIPTS / (name + ".sh")))} "$@"\n')
+
+    def test_msys_path_conversion(self):
+        self.assertEqual(to_msys_path("C:\\dev\\x y\\a.sh"), "/c/dev/x y/a.sh")
+        self.assertEqual(to_msys_path("/usr/bin/a"), "/usr/bin/a")
+        self.assertEqual(to_msys_path("D:\\it's\\a.sh"), "/d/it's/a.sh")
+
+    def test_windows_wrapper_resolves_and_runs_in_git_bash(self):
+        bash = GIT_BASH
+        if os.name != "nt" or not bash:
+            self.skipTest("needs Windows with Git Bash")
+        marker_dir = self.root / "scripts_under_test"
+        marker_dir.mkdir()
+        (marker_dir / "ready_for_next.sh").write_text(
+            '#!/usr/bin/env bash\necho "MARKER:$1"\n', encoding="utf-8", newline="\n")
+        bin_dir = self.root / "wrapper_bin"
+        from swarm_python.launch import write_posix_helper_wrappers
+        write_posix_helper_wrappers(bin_dir, marker_dir, run_with_bash=True)
+        script = (f"export PATH={shell_quote(to_msys_path(bin_dir))}:/usr/bin:/bin; "
+                  "command -v ready_for_next >/dev/null || { echo NOTFOUND; exit 3; }; "
+                  "ready_for_next hello")
+        result = subprocess.run([str(bash), "-c", script], capture_output=True, text=True, timeout=60)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("MARKER:hello", result.stdout)
+
+    def test_wrapper_rewrite_is_skipped_when_identical(self):
+        from swarm_python.launch import write_posix_helper_wrappers
+        bin_dir = self.root / "wb"
+        write_posix_helper_wrappers(bin_dir, SCRIPTS, run_with_bash=True)
+        first = {n: (bin_dir / n).stat().st_mtime_ns for n in HELPER_NAMES}
+        write_posix_helper_wrappers(bin_dir, SCRIPTS, run_with_bash=True)
+        self.assertEqual(first, {n: (bin_dir / n).stat().st_mtime_ns for n in HELPER_NAMES})
+        write_posix_helper_wrappers(bin_dir, self.root, run_with_bash=True)
+        self.assertIn(to_msys_path(self.root), (bin_dir / "ready_for_next").read_text(encoding="utf-8"))
+        self.assertEqual(sorted(p.name for p in bin_dir.iterdir()), sorted(HELPER_NAMES))
 
     def test_launch_script_is_valid_bash_for_every_role(self):
         # The script runs under whatever `bash` is on PATH, including the

@@ -343,6 +343,25 @@ def test_sleep_inhibitor_prefix():
     print(" ".join(sleep_inhibit_prefix()))
 
 
+KURA_COMMANDS = {
+    "init", "install", "change", "config", "configure", "update", "upgrade",
+    "update-project", "doctor", "uninstall",
+}
+
+
+def reject_unknown_command(cmd):
+    if cmd in KURA_COMMANDS:
+        print(
+            f"{RED}Error:{RESET} 'swarm {cmd}' is not a swarm command. "
+            f"Did you mean: swarm-kura {cmd}?",
+            file=sys.stderr,
+        )
+    else:
+        print(f"{RED}Error:{RESET} unknown command or project directory: {cmd}", file=sys.stderr)
+        print("Usage: swarm [project-dir] | tui | plan | stop | --no-tui", file=sys.stderr)
+    sys.exit(2)
+
+
 def main():
     args = sys.argv[1:]
     cwd = str(Path.cwd())
@@ -369,6 +388,8 @@ def main():
     elif cmd == "--test-sleep-inhibitor-prefix":
         test_sleep_inhibitor_prefix()
     else:
+        if cmd.startswith("-") or not Path(cmd).is_dir():
+            reject_unknown_command(cmd)
         run_main(cmd)
 
 
