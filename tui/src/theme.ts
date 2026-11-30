@@ -175,6 +175,8 @@ export function statusColor(theme: Theme, status: Status): string {
       return theme.statusWarning;
     case "needs-human":
       return theme.statusError;
+    case "awaiting-reply":
+      return theme.accentSecondary;
     case "finished-idle":
       return theme.statusSuccess;
     default:

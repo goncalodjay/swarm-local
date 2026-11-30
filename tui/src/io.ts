@@ -7,14 +7,14 @@ import { appendLogEntry, logPathForRoot } from "./log.ts";
 import { child } from "./logger.ts";
 import { queryHerdrAgents as queryHerdrAgentsImpl } from "./herdr.ts";
 import type { TuiIO } from "./app.ts";
-import type { AttachResult, HerdrAgent, HandoffSnapshot, Lifecycle, Role, TerminalSize } from "./types.ts";
+import type { AttachResult, AttachTarget, HerdrAgent, HandoffSnapshot, Lifecycle, Role, TerminalSize } from "./types.ts";
 
 const log = child("io");
 
 /**
  * Hands the terminal to and from a foreground child process.
  *
- * Attaching to a herdr workspace means giving the terminal away completely:
+ * Attaching to a role's herdr terminal means giving the terminal away completely:
  * the child inherits stdio and drives the screen until it exits. Whoever
  * owns the terminal (the OpenTUI renderer in the running TUI, plain stdio
  * in tests) supplies this pair so `attach` does not need to know which.
@@ -207,12 +207,15 @@ export class FileSystemTuiIO implements TuiIO {
     return { cols: process.stdout.columns || 0, rows: process.stdout.rows || 0 };
   }
 
-  attach(workspaceId: string, herdrSession: string): Promise<AttachResult> {
+  attach(target: AttachTarget, herdrSession: string): Promise<AttachResult> {
+    const { workspaceId } = target;
     const nestedBlock = nestedHerdrBlocked(herdrSession);
     if (nestedBlock !== null) {
       log.warn({ event: "attach_nested_blocked", workspaceId, herdrSession }, nestedBlock);
       return Promise.resolve({ code: 1, reason: nestedBlock });
     }
+    const plan = planAttach(process.platform, herdrSession, target, resolveTerminalId);
+    log.info({ event: "attach_plan", ...target, herdrSession, mode: plan.mode, args: plan.args.join(" ") }, "attach plan");
     return new Promise((resolve) => {
       releaseTty();
       log.info(
@@ -220,22 +223,23 @@ export class FileSystemTuiIO implements TuiIO {
         "tty released for herdr attach",
       );
 
-      try {
-        spawnSync("herdr", ["--session", herdrSession, "workspace", "focus", workspaceId], {
-          stdio: ["ignore", "ignore", "ignore"],
-        });
-      } catch (err) {
-        log.warn(
-          { event: "workspace_focus_failed", workspaceId, herdrSession, err },
-          "cannot focus herdr workspace before attach",
-        );
+      if (plan.mode === "workspace") {
+        // Full herdr client: focus the role's workspace first so it opens there.
+        try {
+          spawnSync("herdr", ["--session", herdrSession, "workspace", "focus", workspaceId], {
+            stdio: ["ignore", "ignore", "ignore"],
+          });
+        } catch (err) {
+          log.warn(
+            { event: "workspace_focus_failed", workspaceId, herdrSession, err },
+            "cannot focus herdr workspace before attach",
+          );
+        }
       }
 
       let proc: ChildProcess;
       try {
-        proc = spawn("herdr", ["--session", herdrSession], {
-          stdio: "inherit",
-        });
+        proc = spawn("herdr", plan.args, { stdio: "inherit" });
       } catch (err) {
         log.error(
           { event: "attach_spawn_failed", workspaceId, herdrSession, err },
@@ -252,7 +256,7 @@ export class FileSystemTuiIO implements TuiIO {
         );
       });
       proc.on("exit", (code) => {
-        log.info({ event: "herdr_attach_exit", code }, "herdr attach exited");
+        log.info({ event: "herdr_attach_exit", code, mode: plan.mode }, "herdr attach exited");
         log.info({ event: "tty_reclaim_start" }, "reclaiming tty from herdr");
         reclaimTty();
         resolve({ code, reason: "" });
@@ -386,5 +390,69 @@ function probeHerdrClient(herdrSession: string): string {
   } catch (err) {
     log.warn({ event: "nested_probe_failed", herdrSession, err: errMessage(err) }, "nested herdr probe failed");
     return "";
+  }
+}
+
+/**
+ * How to open one role's terminal.
+ *
+ * - `terminal`: `herdr terminal attach` streams only that role's terminal,
+ *   full screen, with input. `ctrl+b q` detaches back to the TUI.
+ *   `--takeover` makes this client own input even if a stale one exists.
+ * - `workspace`: the full herdr client focused on the role's workspace. Used
+ *   on native Windows, where herdr has no direct terminal attach, and when
+ *   the role's terminal cannot be resolved (old swarms without a pane id).
+ */
+export interface AttachPlan {
+  mode: "terminal" | "workspace";
+  args: string[];
+}
+
+export function planAttach(
+  platform: NodeJS.Platform,
+  herdrSession: string,
+  target: AttachTarget,
+  resolveTerminal: (session: string, paneId: string) => string | null,
+): AttachPlan {
+  if (platform !== "win32" && target.paneId !== "") {
+    const terminalId = resolveTerminal(herdrSession, target.paneId);
+    if (terminalId) {
+      return {
+        mode: "terminal",
+        args: ["--session", herdrSession, "terminal", "attach", terminalId, "--takeover"],
+      };
+    }
+  }
+  return { mode: "workspace", args: ["--session", herdrSession] };
+}
+
+/** Key sequence that leaves an attached terminal, shown in the footer. */
+export function detachHint(platform: NodeJS.Platform = process.platform): string {
+  return platform === "win32" ? "" : "Ctrl+b q back";
+}
+
+/** The herdr terminal id behind a pane, or null when herdr cannot say. */
+export function resolveTerminalId(herdrSession: string, paneId: string): string | null {
+  try {
+    const result = spawnSync("herdr", ["--session", herdrSession, "pane", "get", paneId], {
+      stdio: ["ignore", "pipe", "pipe"],
+      timeout: 3000,
+      encoding: "utf8",
+    });
+    if (result.status !== 0) return null;
+    return parseTerminalId(result.stdout ?? "");
+  } catch (err) {
+    log.warn({ event: "terminal_resolve_failed", herdrSession, paneId, err: errMessage(err) }, "cannot resolve terminal");
+    return null;
+  }
+}
+
+export function parseTerminalId(stdout: string): string | null {
+  try {
+    const parsed = JSON.parse(stdout) as { result?: { pane?: { terminal_id?: unknown } } };
+    const id = parsed.result?.pane?.terminal_id;
+    return typeof id === "string" && id !== "" ? id : null;
+  } catch {
+    return null;
   }
 }

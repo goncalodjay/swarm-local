@@ -33,6 +33,10 @@ export interface FrameModel {
   helpOpen: boolean;
   herdrMatched: number;
   herdrTotal: number;
+  /** Animation frame for the working/waiting spinners. */
+  spinnerFrame: number;
+  /** Footer note on how to come back from an attached terminal ("" = none). */
+  detachHint: string;
 }
 
 export function frameModel(app: App): FrameModel {
@@ -57,6 +61,8 @@ export function frameModel(app: App): FrameModel {
     helpOpen: app.helpOpen,
     herdrMatched,
     herdrTotal: app.roles.length,
+    spinnerFrame: app.spinnerFrame,
+    detachHint: app.detachHint,
   };
 }
 
@@ -90,14 +96,23 @@ export function renderStopping(): string[] {
   ];
 }
 
-export function markerGlyph(marker: AgentState["marker"]): string {
+/** Working: a braille spinner. Waiting: a slower quarter-circle turn. */
+export const WORKING_FRAMES = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"] as const;
+export const WAITING_FRAMES = ["◐", "◓", "◑", "◒"] as const;
+
+/** Spinner frames advance this often, in milliseconds. */
+export const SPINNER_INTERVAL_MS = 120;
+/** The waiting spinner turns once every this many frames: slower, calmer. */
+const WAITING_SLOWDOWN = 3;
+
+export function markerGlyph(marker: AgentState["marker"], frame = 0): string {
   switch (marker) {
     case "spinner":
-      return "◐";
+      return WORKING_FRAMES[frame % WORKING_FRAMES.length];
+    case "waiting":
+      return WAITING_FRAMES[Math.floor(frame / WAITING_SLOWDOWN) % WAITING_FRAMES.length];
     case "dot":
       return "●";
-    case "bang":
-      return "!";
     default:
       return " ";
   }
@@ -108,7 +123,9 @@ export function statusLabel(status: Status): string {
     case "working":
       return "working";
     case "needs-human":
-      return "needs human";
+      return "needs you";
+    case "awaiting-reply":
+      return "waiting for reply";
     case "finished-idle":
       return "finished";
     default:
@@ -200,17 +217,31 @@ export function renderMenuBar(roles: Role[], focus: FocusTarget = "agents", menu
     .join(" ");
 }
 
-export function renderAgentRow(agent: AgentState, selected: boolean): string {
-  const sel = selected ? ">" : " ";
-  const glyph = markerGlyph(agent.marker);
+/** An agent row split so the status glyph can carry its own color. */
+export interface AgentRowParts {
+  selector: string;
+  glyph: string;
+  rest: string;
+}
+
+export function agentRowParts(agent: AgentState, selected: boolean, frame = 0): AgentRowParts {
   const task = agent.task ?? "";
   const lifecycle =
     agent.lifecycle === null || agent.lifecycle === "running" ? "" : ` (${lifecycleLabel(agent.lifecycle)})`;
-  return `${sel} ${glyph} ${agent.role}${lifecycle}${task !== "" ? " " + task : ""}`;
+  return {
+    selector: `${selected ? ">" : " "} `,
+    glyph: markerGlyph(agent.marker, frame),
+    rest: ` ${agent.role}${lifecycle}${task !== "" ? " " + task : ""}`,
+  };
 }
 
-export function renderAgentsPanel(agents: AgentState[], selection: number): string[] {
-  return agents.map((agent, index) => renderAgentRow(agent, index === selection));
+export function renderAgentRow(agent: AgentState, selected: boolean, frame = 0): string {
+  const parts = agentRowParts(agent, selected, frame);
+  return `${parts.selector}${parts.glyph}${parts.rest}`;
+}
+
+export function renderAgentsPanel(agents: AgentState[], selection: number, frame = 0): string[] {
+  return agents.map((agent, index) => renderAgentRow(agent, index === selection, frame));
 }
 
 /** A detail line plus the semantic role its value carries. */
@@ -279,15 +310,16 @@ export function renderDetailPane(agent: AgentState | null): string[] {
   return [detailTitle(agent), ...detailLines(agent).map((line) => line.text)];
 }
 
-export function renderLegend(): string {
-  return `${markerGlyph("spinner")} working · ${markerGlyph("dot")} finished · ${markerGlyph("bang")} needs human · (blank) idle`;
+export function renderLegend(frame = 0): string {
+  return `${markerGlyph("spinner", frame)} working · ${markerGlyph("waiting", frame)} waiting · ${markerGlyph("dot")} finished · (blank) idle`;
 }
 
-export function renderFooter(mode: Mode, hint: string | null, helpOpen: boolean): string {
+export function renderFooter(mode: Mode, hint: string | null, helpOpen: boolean, detach = ""): string {
   if (hint !== null) return hint;
   if (helpOpen) return "q / Esc close help";
   if (mode === "prefix") return "Tab cycle focus · ? help · q quit · Esc cancel";
-  return "↑/↓ select · Enter attach · Ctrl+k menu · q quit";
+  const enter = detach === "" ? "Enter open terminal" : `Enter open terminal (${detach})`;
+  return `↑/↓ select · ${enter} · Ctrl+k menu · q quit`;
 }
 
 export function renderError(errorMessage: string): string[] {

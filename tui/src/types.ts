@@ -4,12 +4,27 @@ export interface Role {
   worktreePath: string;
   session: string;
   workspaceId: string;
+  /** herdr pane that hosts the role's agent ("" in swarms that predate it). */
+  paneId: string;
   displayName: string;
   agent: string;
   receiveMode: string;
 }
 
-export type Status = "working" | "finished-idle" | "needs-human" | "idle";
+/** What `attach` needs to open one role's terminal. */
+export interface AttachTarget {
+  workspaceId: string;
+  paneId: string;
+}
+
+/**
+ * - working        the agent is busy (herdr sees it working, or it is booting)
+ * - needs-human    blocked on a permission/question prompt, or a user note
+ * - awaiting-reply the human-facing role sits at its prompt waiting for you
+ * - finished-idle  done with its last handoff
+ * - idle           nothing to show
+ */
+export type Status = "working" | "finished-idle" | "needs-human" | "awaiting-reply" | "idle";
 
 /**
  * Whether a role's agent process exists, as the swarm's scheduler records it
@@ -18,7 +33,8 @@ export type Status = "working" | "finished-idle" | "needs-human" | "idle";
  * time. `null` means the swarm predates on-demand agents: treat as running.
  */
 export type Lifecycle = "running" | "starting" | "parked" | "failed";
-export type Marker = "spinner" | "dot" | "bang" | "blank";
+/** `spinner` and `waiting` are animated; see `markerGlyph`. */
+export type Marker = "spinner" | "waiting" | "dot" | "blank";
 
 export interface HandoffInfo {
   task: string | null;
@@ -40,6 +56,7 @@ export interface AgentState {
   displayName: string;
   session: string;
   workspaceId: string;
+  paneId: string;
   status: Status;
   marker: Marker;
   task: string | null;

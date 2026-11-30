@@ -10,7 +10,7 @@ import { frameModel, helpLines } from "../tui/src/render.ts";
 import { createTestRenderer } from "@opentui/core/testing";
 import { FrameMount } from "../tui/src/ui/dashboard.ts";
 import { selectTheme } from "../tui/src/theme.ts";
-import type { AttachResult, HandoffSnapshot, Lifecycle, LogFields, Role, TerminalSize } from "../tui/src/types.ts";
+import type { AttachResult, AttachTarget, HandoffSnapshot, Lifecycle, LogFields, Role, TerminalSize } from "../tui/src/types.ts";
 import { installTuiBundle, type InstallOutcome } from "../tui/src/install.ts";
 import { launchInstalledTui } from "../tui/test/helpers/launch-installed-tui.ts";
 
@@ -82,8 +82,8 @@ export class TestIO implements TuiIO {
     return this.world.size;
   }
 
-  attach(session: string, socket: string): Promise<AttachResult> {
-    this.world.attachCalls.push({ session, socket });
+  attach(target: AttachTarget, socket: string): Promise<AttachResult> {
+    this.world.attachCalls.push({ session: target.workspaceId, socket });
     if (this.world.autoDetach) {
       return Promise.resolve({ code: 0, reason: "" });
     }
@@ -282,11 +282,11 @@ export function findAgentRow(world: World, role: string): ParsedRow {
 export function markerForName(name: string): string {
   switch (name) {
     case "spinner":
+      return "⠋";
+    case "waiting":
       return "◐";
     case "dot":
       return "●";
-    case "!":
-      return "!";
     default:
       return " ";
   }

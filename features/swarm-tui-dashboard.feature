@@ -26,7 +26,7 @@ Examples:
   | specifier  | one handoff in process                | spinner |
   | coder      | completed tasks and nothing pending   | dot     |
   | reviewer | nothing completed and nothing pending | blank   |
-  | architect  | a pending note to the user            | !       |
+  | architect  | a pending note to the user            | waiting |
 
 # swarm-tui-dashboard 3: working agent shows current task
 Scenario: swarm-tui-dashboard 3: working agent shows current task

@@ -4,7 +4,7 @@ import { App, STARTUP_TIMEOUT_MS, type TuiIO } from "../src/app.ts";
 import type { HerdrAgent } from "../src/herdr.ts";
 import { frameModel } from "../src/render.ts";
 import { menuItemIndex, menuItems } from "../src/menu.ts";
-import type { AttachResult, HandoffSnapshot, Lifecycle, LogFields, Role, TerminalSize } from "../src/types.ts";
+import type { AttachResult, AttachTarget, HandoffSnapshot, Lifecycle, LogFields, Role, TerminalSize } from "../src/types.ts";
 
 function makeRole(role: string, index: number): Role {
   return {
@@ -13,6 +13,7 @@ function makeRole(role: string, index: number): Role {
     worktreePath: `/p/.worktrees/${role}`,
     session: `swarmforge-${role}`,
     workspaceId: `w${index + 1}`,
+    paneId: `w${index + 1}:p1`,
     displayName: role[0].toUpperCase() + role.slice(1),
     agent: "opencode",
     receiveMode: "task",
@@ -35,7 +36,7 @@ class FakeIO implements TuiIO {
   socketOk = true;
   sessionAlive = true;
   size: TerminalSize = { cols: 120, rows: 40 };
-  attaches: Array<{ session: string; socket: string }> = [];
+  attaches: Array<{ session: string; pane: string; socket: string }> = [];
   restored = false;
   quitCalled = false;
   logCalls: Array<{ event: string; fields: LogFields }> = [];
@@ -85,8 +86,8 @@ class FakeIO implements TuiIO {
     this.logCalls.push({ event, fields });
   }
 
-  attach(session: string, socket: string): Promise<AttachResult> {
-    this.attaches.push({ session, socket });
+  attach(target: AttachTarget, socket: string): Promise<AttachResult> {
+    this.attaches.push({ session: target.workspaceId, pane: target.paneId, socket });
     return new Promise((resolve) => {
       this.attachResolvers.push(resolve);
     });
@@ -189,7 +190,7 @@ test("enter attaches to the selected agent session on the socket", async () => {
   assert.equal(app.view, "attached");
   io.detach();
   await attaching;
-  assert.deepEqual(io.attaches, [{ session: "w2", socket: "/tmp/swarmforge/test.sock" }]);
+  assert.deepEqual(io.attaches, [{ session: "w2", pane: "w2:p1", socket: "/tmp/swarmforge/test.sock" }]);
   assert.equal(app.view, "dashboard");
 });
 
@@ -207,7 +208,7 @@ test("an unexpected session end returns to the dashboard with a non-transient er
   assert.equal(app.attachError, "server disconnected unexpectedly");
 });
 
-test("enter on a parked agent says it is unavailable instead of attaching", async () => {
+test("enter on a parked agent opens its terminal so the human can resume it", async () => {
   const io = new FakeIO();
   io.lifecycles = { specifier: "running", coder: "parked" };
   io.herdrStatus("specifier", "idle");
@@ -216,11 +217,26 @@ test("enter on a parked agent says it is unavailable instead of attaching", asyn
   await settle(app);
   app.selection = 1;
   app.focus = "agents";
-  await app.press("enter");
-  assert.deepEqual(io.attaches, []);
-  assert.equal(app.view, "dashboard");
-  assert.equal(app.attachError, "Coder is not available at the moment (parked)");
-  assert.ok(io.logCalls.some((c) => c.event === "attach_unavailable" && c.fields.role === "coder"));
+  const attaching = app.press("enter");
+  assert.equal(app.view, "attached");
+  io.detach();
+  await attaching;
+  assert.deepEqual(io.attaches, [{ session: "w2", pane: "w2:p1", socket: "/tmp/swarmforge/test.sock" }]);
+  assert.equal(app.attachError, null);
+  assert.ok(io.logCalls.some((c) => c.event === "attach_start" && c.fields.lifecycle === "parked"));
+});
+
+test("a role with no recorded pane still attaches (the io falls back to the full client)", async () => {
+  const io = new FakeIO();
+  io.roles = ROLES.map((r, i) => (i === 1 ? { ...r, paneId: "" } : r));
+  const app = new App(io);
+  app.start();
+  app.selection = 1;
+  app.focus = "agents";
+  const attaching = app.press("enter");
+  io.detach();
+  await attaching;
+  assert.deepEqual(io.attaches, [{ session: "w2", pane: "", socket: "/tmp/swarmforge/test.sock" }]);
 });
 
 test("enter on a running agent still attaches when others are parked", async () => {
@@ -234,10 +250,10 @@ test("enter on a running agent still attaches when others are parked", async () 
   assert.equal(app.view, "attached");
   io.detach();
   await attaching;
-  assert.deepEqual(io.attaches, [{ session: "w2", socket: "/tmp/swarmforge/test.sock" }]);
+  assert.deepEqual(io.attaches, [{ session: "w2", pane: "w2:p1", socket: "/tmp/swarmforge/test.sock" }]);
 });
 
-test("starting and failed agents are unavailable too", async () => {
+test("starting and failed agents open their terminal too", async () => {
   for (const lifecycle of ["starting", "failed"] as const) {
     const io = new FakeIO();
     io.lifecycles = { coder: lifecycle };
@@ -245,9 +261,11 @@ test("starting and failed agents are unavailable too", async () => {
     app.start();
     app.selection = 1;
     app.focus = "agents";
-    await app.press("enter");
-    assert.deepEqual(io.attaches, []);
-    assert.equal(app.attachError, `Coder is not available at the moment (${lifecycle})`);
+    const attaching = app.press("enter");
+    io.detach();
+    await attaching;
+    assert.equal(io.attaches.length, 1, lifecycle);
+    assert.equal(app.attachError, null);
   }
 });
 
@@ -680,4 +698,19 @@ test("a key that is not a help key leaves the overlay open", async () => {
   await app.press("j");
   assert.equal(app.helpOpen, true);
   assert.equal(app.selection, 0);
+});
+
+test("the dashboard animates only while some agent is working or waiting", async () => {
+  const io = new FakeIO();
+  io.lifecycles = { specifier: "parked", coder: "parked", reviewer: "parked", architect: "parked" };
+  const app = new App(io);
+  app.start();
+  assert.equal(app.animating, false);
+  io.lifecycles = { ...io.lifecycles, coder: "running" };
+  io.herdrStatus("coder", "working");
+  await settle(app);
+  assert.equal(app.animating, true);
+  const before = app.spinnerFrame;
+  app.tick();
+  assert.equal(app.spinnerFrame, before + 1);
 });

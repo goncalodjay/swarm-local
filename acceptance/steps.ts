@@ -608,7 +608,7 @@ export function createHandlers(): Handler[] {
       world.app.poll();
       await captureFrame(world);
       const row = findAgentRow(world, "coder");
-      assert.equal(row.marker, "◐");
+      assert.equal(row.marker, markerForName("spinner"));
       assert.ok(roleRowText(world, "coder").includes(task));
     },
   });

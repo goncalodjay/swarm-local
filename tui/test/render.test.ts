@@ -21,15 +21,24 @@ import type { AgentState, Role, TerminalSize } from "../src/types.ts";
 import { agent, roles } from "./helpers/model.ts";
 
 test("markerGlyph renders distinct glyphs", () => {
-  assert.equal(markerGlyph("spinner"), "◐");
+  assert.equal(markerGlyph("spinner"), "⠋");
+  assert.equal(markerGlyph("waiting"), "◐");
   assert.equal(markerGlyph("dot"), "●");
-  assert.equal(markerGlyph("bang"), "!");
   assert.equal(markerGlyph("blank"), " ");
+  assert.notEqual(markerGlyph("spinner"), markerGlyph("waiting"));
+});
+
+test("markerGlyph animates working and waiting, at different speeds", () => {
+  assert.deepEqual([0, 1, 2].map((f) => markerGlyph("spinner", f)), ["⠋", "⠙", "⠹"]);
+  assert.equal(markerGlyph("spinner", 10), "⠋", "working spinner wraps");
+  assert.deepEqual([0, 1, 2, 3].map((f) => markerGlyph("waiting", f)), ["◐", "◐", "◐", "◓"]);
+  assert.equal(markerGlyph("dot", 5), "●", "static markers ignore the frame");
 });
 
 test("statusLabel renders labels", () => {
   assert.equal(statusLabel("working"), "working");
-  assert.equal(statusLabel("needs-human"), "needs human");
+  assert.equal(statusLabel("needs-human"), "needs you");
+  assert.equal(statusLabel("awaiting-reply"), "waiting for reply");
   assert.equal(statusLabel("finished-idle"), "finished");
   assert.equal(statusLabel("idle"), "idle");
 });
@@ -43,7 +52,7 @@ test("renderMenuBar lists dashboard, roles, logs and costs", () => {
 
 test("renderAgentRow shows marker and task", () => {
   const row = renderAgentRow(agent(roles[1], "spinner", "fix-login"), false);
-  assert.ok(row.includes("◐"));
+  assert.ok(row.includes("⠋"));
   assert.ok(row.includes("coder"));
   assert.ok(row.includes("fix-login"));
 });
@@ -190,7 +199,7 @@ test("renderHeader reports a missing socket", () => {
 
 test("renderLegend covers every status marker", () => {
   const legend = renderLegend();
-  for (const glyph of [markerGlyph("spinner"), markerGlyph("dot"), markerGlyph("bang")]) {
+  for (const glyph of [markerGlyph("spinner"), markerGlyph("dot"), markerGlyph("waiting")]) {
     assert.ok(legend.includes(glyph), `legend missing ${glyph}`);
   }
 });
