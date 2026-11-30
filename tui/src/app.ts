@@ -1,8 +1,8 @@
-import type { AgentState, AppView, AttachResult, FocusTarget, HerdrAgent, HerdrStatus, HandoffSnapshot, Key, Lifecycle, Mode, Role, TerminalSize } from "./types.ts";
+import type { AgentState, AppView, AttachResult, AttachTarget, FocusTarget, HerdrAgent, HerdrStatus, HandoffSnapshot, Key, Lifecycle, Mode, Role, TerminalSize } from "./types.ts";
 import { diagnoseAttachEnd } from "./attach.ts";
 import { moveSelection } from "./selection.ts";
 import { isDisabledMenuItem, menuItems, moveMenuFocus } from "./menu.ts";
-import { agentState, isAttachable, unavailableMessage } from "./status.ts";
+import { agentState, isAnimatedMarker } from "./status.ts";
 import { child } from "./logger.ts";
 import { findAgentForCwd } from "./herdr.ts";
 import { notifyBlocked, notifyFinished } from "./sound.ts";
@@ -33,7 +33,8 @@ export interface TuiIO {
   socketPath(): string;
   socketAvailable(): boolean;
   terminalSize(): TerminalSize;
-  attach(session: string, socket: string): Promise<AttachResult>;
+  /** Hand the terminal to the role's own herdr terminal until the human detaches. */
+  attach(target: AttachTarget, socket: string): Promise<AttachResult>;
   sessionExists(session: string): Promise<boolean>;
   queryHerdrAgents(): Promise<HerdrAgent[]>;
   log(event: string, fields: Record<string, string | number | boolean | null>): void;
@@ -64,6 +65,10 @@ export class App {
   /** Quit was requested and the swarm is being torn down. */
   stopping = false;
   now: () => number = () => Date.now();
+  /** Animation frame of the working/waiting spinners; advanced by `tick`. */
+  spinnerFrame = 0;
+  /** How to leave an attached terminal, for the footer ("" = say nothing). */
+  detachHint = "";
   io: TuiIO;
   private firstRoleRunningSince: number | null = null;
   private lastSocketAvailable: boolean | null = null;
@@ -103,7 +108,7 @@ export class App {
   }
 
   private refreshAgentStates(lifecycles: Record<string, Lifecycle>): void {
-    this.agents = this.roles.map((role) => {
+    this.agents = this.roles.map((role, index) => {
       const snapshot = this.io.readSnapshot(role);
       const herdrAgent = findAgentForCwd(this.herdrAgents, role.worktreePath);
       return agentState(
@@ -112,6 +117,7 @@ export class App {
         herdrAgent?.agent_status ?? null,
         herdrAgent?.terminal_title ?? null,
         lifecycles[role.role] ?? null,
+        index === 0,
       );
     });
   }
@@ -159,6 +165,16 @@ export class App {
         }
       }
     }
+  }
+
+  /** True while some agent shows an animated marker, so the UI must redraw. */
+  get animating(): boolean {
+    return this.view === "dashboard" && this.agents.some((agent) => isAnimatedMarker(agent.marker));
+  }
+
+  /** Advance the spinners one frame. */
+  tick(): void {
+    this.spinnerFrame = (this.spinnerFrame + 1) % 1_000_000;
   }
 
   checkSocket(): void {
@@ -304,23 +320,24 @@ export class App {
       return;
     }
     this.attachError = null;
-    if (!isAttachable(agent)) {
-      // A parked role's pane is an empty shell: handing the terminal to it
-      // would only show a prompt. Say so instead of attaching.
-      this.attachError = unavailableMessage(agent);
-      this.io.log("attach_unavailable", { role: agent.role, lifecycle: agent.lifecycle });
-      log.info({ event: "attach_unavailable", role: agent.role, lifecycle: agent.lifecycle }, "agent not running");
-      return;
-    }
+    // Every role is attachable, whatever its lifecycle: a parked or failed
+    // role's pane is its shell, where the human resumes the agent by hand
+    // when a handoff or a launch went wrong.
     log.info(
-      { event: "attach_start", role: agent.role, workspaceId: agent.workspaceId, socket: this.io.socketPath() },
+      { event: "attach_start", role: agent.role, workspaceId: agent.workspaceId, paneId: agent.paneId, socket: this.io.socketPath() },
       "attaching",
     );
-    this.io.log("attach_start", { role: agent.role, workspaceId: agent.workspaceId, socket: this.io.socketPath() });
+    this.io.log("attach_start", {
+      role: agent.role,
+      workspaceId: agent.workspaceId,
+      paneId: agent.paneId,
+      lifecycle: agent.lifecycle,
+      socket: this.io.socketPath(),
+    });
     this.beginAttach();
     let result: AttachResult;
     try {
-      result = await this.io.attach(agent.workspaceId, this.io.socketPath());
+      result = await this.io.attach({ workspaceId: agent.workspaceId, paneId: agent.paneId }, this.io.socketPath());
     } catch (err) {
       log.error({ event: "attach_threw", workspaceId: agent.workspaceId, err }, "attach threw");
       this.resumeAfterDetach({ code: -1, reason: errMessage(err) });

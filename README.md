@@ -115,7 +115,7 @@ En macOS/Linux/Git Bash, pasá las opciones a `install.sh` con `bash -s --`:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/goncalodjay/swarm-local/master/install.sh | bash -s -- --yes
-curl -fsSL https://raw.githubusercontent.com/goncalodjay/swarm-local/master/install.sh | bash -s -- --version v0.2.0
+curl -fsSL https://raw.githubusercontent.com/goncalodjay/swarm-local/master/install.sh | bash -s -- --version v0.3.0
 ```
 
 | Opción | Qué hace |

@@ -12,7 +12,7 @@ Scenario: swarm-tui-navigation 1: normal mode footer
   When the TUI is showing the dashboard
   Then the footer shows "Ctrl+k menu"
   And the footer shows "↑/↓ select"
-  And the footer shows "Enter attach"
+  And the footer shows "Enter open terminal"
   And the footer shows "q quit"
 
 # swarm-tui-navigation 2: prefix mode footer

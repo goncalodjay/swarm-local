@@ -16,7 +16,7 @@ import {
   helpLines,
   menuEntries,
   PANEL_WIDTH,
-  renderAgentRow,
+  agentRowParts,
   renderError,
   renderFooter,
   renderLegend,
@@ -146,14 +146,28 @@ function buildAgentsPanel(renderer: CliRenderer, theme: Theme, model: FrameModel
     const row = new BoxRenderable(renderer, {
       id: `agent-row-${index}`,
       height: 1,
+      flexDirection: "row",
       backgroundColor: selected ? theme.bgSelection : theme.bgSurface,
     });
-    row.add(text(renderer, {
-      id: `agent-${index}`,
-      content: renderAgentRow(agent, selected),
-      fg: selected ? theme.fgEmphasis : theme.fgDefault,
-      ...(selected ? { attributes: TextAttributes.BOLD } : {}),
-    }));
+    const parts = agentRowParts(agent, selected, model.spinnerFrame);
+    const fg = selected ? theme.fgEmphasis : theme.fgDefault;
+    const attrs = selected ? { attributes: TextAttributes.BOLD } : {};
+    const selector = text(renderer, { id: `agent-${index}-sel`, content: parts.selector, fg, ...attrs });
+    // The glyph carries the status color; its shape alone still tells
+    // working (braille) from waiting (turning circle) without color.
+    const glyph = text(renderer, {
+      id: `agent-${index}-glyph`,
+      content: parts.glyph,
+      fg: statusColor(theme, agent.status),
+      attributes: TextAttributes.BOLD,
+    });
+    const rest = text(renderer, { id: `agent-${index}`, content: parts.rest, fg, ...attrs });
+    selector.flexShrink = 0;
+    glyph.flexShrink = 0;
+    rest.flexShrink = 1;
+    row.add(selector);
+    row.add(glyph);
+    row.add(rest);
     box.add(row);
   }
   return box;
@@ -207,13 +221,13 @@ function buildFooter(renderer: CliRenderer, theme: Theme, model: FrameModel): Re
   }
   box.add(text(renderer, {
     id: "legend",
-    content: renderLegend(),
+    content: renderLegend(model.spinnerFrame),
     fg: theme.fgMuted,
     attributes: TextAttributes.DIM,
   }));
   box.add(text(renderer, {
     id: "footer-keys",
-    content: renderFooter(model.mode, model.hint, model.helpOpen),
+    content: renderFooter(model.mode, model.hint, model.helpOpen, model.detachHint),
     fg: model.hint === null ? theme.fgDefault : theme.accentSecondary,
   }));
   return box;

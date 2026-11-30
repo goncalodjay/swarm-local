@@ -2,9 +2,9 @@ import "./src/instrumentation.ts";
 import { startActiveObservation } from "@langfuse/tracing";
 import { createCliRenderer, type CliRenderer, type ParsedKey } from "@opentui/core";
 import { App } from "./src/app.ts";
-import { FileSystemTuiIO, projectRoot, setExitHandler, setTerminalControl, stopSwarmSync } from "./src/io.ts";
+import { detachHint, FileSystemTuiIO, projectRoot, setExitHandler, setTerminalControl, stopSwarmSync } from "./src/io.ts";
 import { keyFromParsed } from "./src/keys.ts";
-import { frameModel } from "./src/render.ts";
+import { frameModel, SPINNER_INTERVAL_MS } from "./src/render.ts";
 import { selectTheme } from "./src/theme.ts";
 import { FrameMount } from "./src/ui/dashboard.ts";
 import { init, child } from "./src/logger.ts";
@@ -51,6 +51,7 @@ async function runTui(rootSpan: { update: (attrs: Record<string, unknown>) => vo
 
   const io = new FileSystemTuiIO(root);
   const app = new App(io);
+  app.detachHint = detachHint();
   try {
     app.start();
   } catch (err) {
@@ -152,6 +153,15 @@ async function runTui(rootSpan: { update: (attrs: Record<string, unknown>) => vo
   // A pending poll must never hold the process open on its own.
   pollTimer.unref?.();
 
+  // Spinners only redraw while some agent is working or waiting, so an idle
+  // swarm costs no CPU between polls.
+  const spinnerTimer = setInterval(() => {
+    if (!app.animating) return;
+    app.tick();
+    render();
+  }, SPINNER_INTERVAL_MS);
+  spinnerTimer.unref?.();
+
   renderer.keyInput.on("keypress", (parsed: ParsedKey) => {
     // TEMP diagnostic: what OpenTUI reports for each key on this terminal.
     log.info(
@@ -191,6 +201,7 @@ async function runTui(rootSpan: { update: (attrs: Record<string, unknown>) => vo
 
   const shutdown = (code: number): never => {
     clearInterval(pollTimer);
+    clearInterval(spinnerTimer);
     try {
       mount.destroy();
       renderer.destroy();

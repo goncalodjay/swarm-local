@@ -43,7 +43,7 @@ test("dashboard frame lists menu entries", async () => {
 
 test("dashboard frame shows the selected agent row and its task", async () => {
   const frame = await frameOf(model("dashboard", agentsForRoles(1, "fix-login"), 1));
-  assert.ok(frame.includes("> ◐ coder fix-login"), "selected row missing");
+  assert.ok(frame.includes("> ⠋ coder fix-login"), "selected row missing");
 });
 
 test("dashboard frame shows header and footer", async () => {
@@ -145,15 +145,20 @@ test("remounting a frame replaces the previous one", async () => {
 
 test("the monochrome theme still renders a usable frame", async () => {
   const frame = await frameOf(model("dashboard", agentsForRoles(1, "fix-login"), 1), monochromeTheme);
-  assert.ok(frame.includes("> ◐ coder fix-login"), "status must survive without color");
+  assert.ok(frame.includes("> ⠋ coder fix-login"), "status must survive without color");
   assert.ok(frame.includes("[dashboard]"));
 });
 
 test("needs-human agents are legible without color", async () => {
-  const blocked = [agent(roles[2]!, "bang", "auth")];
+  const blocked = [agent(roles[2]!, "waiting", "auth")];
   const frame = await frameOf(model("dashboard", blocked, 0), monochromeTheme);
-  assert.ok(frame.includes("!"), "needs-human marker must not rely on color");
-  assert.ok(frame.includes("needs human"), "status label must be spelled out");
+  assert.ok(frame.includes("◐ reviewer"), "waiting marker must not rely on color");
+  assert.ok(frame.includes("needs you"), "status label must be spelled out");
+});
+
+test("the spinners advance with the animation frame", async () => {
+  const frame = await frameOf(model("dashboard", agentsForRoles(1, "fix-login"), 1, { spinnerFrame: 2 }));
+  assert.ok(frame.includes("> ⠹ coder fix-login"), "working spinner must animate");
 });
 
 test("the accent is a light violet", () => {

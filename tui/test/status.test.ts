@@ -42,7 +42,8 @@ test("nothing present yields idle", () => {
 
 test("statusToMarker maps each status", () => {
   assert.equal(statusToMarker("working"), "spinner");
-  assert.equal(statusToMarker("needs-human"), "bang");
+  assert.equal(statusToMarker("needs-human"), "waiting");
+  assert.equal(statusToMarker("awaiting-reply"), "waiting");
   assert.equal(statusToMarker("finished-idle"), "dot");
   assert.equal(statusToMarker("idle"), "blank");
 });
@@ -62,4 +63,27 @@ test("agentState combines role and snapshot", () => {
   assert.equal(state.status, "working");
   assert.equal(state.marker, "spinner");
   assert.equal(state.task, "fix-login");
+});
+
+test("the human-facing role at its prompt is waiting for a reply", () => {
+  assert.equal(computeStatus(snapshot(), "idle", "running", true), "awaiting-reply");
+  assert.equal(computeStatus(snapshot(), "done", null, true), "awaiting-reply");
+});
+
+test("other roles at their prompt are not waiting on the human", () => {
+  assert.equal(computeStatus(snapshot(), "idle", "running", false), "idle");
+});
+
+test("a parked or failed human-facing role is not waiting for a reply", () => {
+  for (const lifecycle of ["parked", "failed"] as const) {
+    assert.equal(computeStatus(snapshot(), "idle", lifecycle, true), "idle", lifecycle);
+  }
+});
+
+test("blocked on a prompt beats waiting for a reply", () => {
+  assert.equal(computeStatus(snapshot(), "blocked", "running", true), "needs-human");
+});
+
+test("an agent that is still starting shows as working", () => {
+  assert.equal(computeStatus(snapshot(), null, "starting"), "working");
 });
