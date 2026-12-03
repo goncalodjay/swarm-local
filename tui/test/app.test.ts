@@ -2,6 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { App, HERDR_STALE_POLLS, STARTUP_TIMEOUT_MS, WAKE_TIMEOUT_MS, type Alerts, type TuiIO } from "../src/app.ts";
 import { findAgentForRole, type HerdrAgent } from "../src/herdr.ts";
+import { parseHistory } from "../src/history.ts";
 import { frameModel } from "../src/render.ts";
 import { menuItemIndex, menuItems } from "../src/menu.ts";
 import type { AttachResult, AttachTarget, HandoffSnapshot, Lifecycle, LogFields, Role, TerminalSize } from "../src/types.ts";
@@ -56,6 +57,15 @@ class FakeIO implements TuiIO {
 
   queryHerdrAgents(): Promise<HerdrAgent[] | null> {
     return Promise.resolve(this.herdrAgents);
+  }
+
+  historyText = "";
+  lastAnswers: Record<string, string> = {};
+  readHistory() {
+    return parseHistory(this.historyText);
+  }
+  readLastAnswer(role: string): string | null {
+    return this.lastAnswers[role] ?? null;
   }
 
   wakeRequests: string[] = [];
@@ -874,4 +884,36 @@ test("herdr notifications go to the swarm's own session", async () => {
     ["--session", "swarmforge-abc", "notification", "show"],
   );
   assert.equal(notificationArgs("done", "t", "b", "")[0], "notification");
+});
+
+test("h opens the selected agent's history, scrolls, and h or Esc close it", async () => {
+  const io = new FakeIO();
+  io.historyText = Array.from({ length: 40 }, (_, i) =>
+    JSON.stringify({ at: `2026-12-03T10:${String(i).padStart(2, "0")}:00Z`, from: "coder", to: ["reviewer"], type: "git_handoff", task: `t${i}`, body: "## Cambios\n- x" }),
+  ).join("\n");
+  io.lastAnswers = { coder: "terminé" };
+  const app = new App(io);
+  app.start();
+  await settle(app);
+  app.selection = 1;
+  app.focus = "agents";
+  assert.match(frameModel(app).recent[0]?.text ?? "", /Recent messages/);
+  await app.press("h");
+  assert.equal(app.historyView?.role, "coder");
+  assert.equal(frameModel(app).historyView?.lines[0], "Last answer from coder:");
+  await app.press("j");
+  await app.press("j");
+  assert.equal(app.historyView?.scroll, 2);
+  await app.press("k");
+  assert.equal(app.historyView?.scroll, 1);
+  await app.press("G");
+  assert.ok((app.historyView?.scroll ?? 0) > 1);
+  await app.press("enter"); // ignored while the history is open
+  assert.deepEqual(io.attaches, []);
+  await app.press("h");
+  assert.equal(app.historyView, null);
+  await app.press("h");
+  await app.press("esc");
+  assert.equal(app.historyView, null);
+  assert.equal(app.selection, 1);
 });

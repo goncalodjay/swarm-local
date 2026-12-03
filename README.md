@@ -205,7 +205,8 @@ Opciones de `update`:
 | --- | --- |
 | `↑` / `↓` (o `j` / `k`) | Elegir un rol. |
 | `Tab` | Pasar el foco entre la lista de roles y el menú. |
-| `Enter` | Entra a la terminal de ese agente (herdr). Al salir de herdr volvés a la TUI. |
+| `Enter` | Entra a la terminal de ese agente (herdr). Si el rol está estacionado, primero lo despierta (retoma su sesión) y entra cuando arrancó; un segundo `Enter` entra a su shell sin esperar. Al salir de herdr volvés a la TUI. |
+| `h` | Historial completo del rol elegido: su última respuesta y todos los mensajes que mandó o recibió, con el resumen de cambios. `↑`/`↓` para desplazarse, `h` o `Esc` para cerrar. |
 | `q` o `Ctrl+k q` | Cierra la TUI **y detiene todo** (agentes, daemon y la sesión de herdr) para liberar memoria. Cerrar la ventana de la terminal hace lo mismo. |
 
 ### Plan de features
@@ -460,6 +461,16 @@ código    --PR + detección de merge + siguiente feature--> coder   (automátic
 - **architect**: revisa la arquitectura completa, código muerto y ubicación de archivos; manda ajustes al coder o la señal de cierre al specifier.
 
 El ruteo no es solo una convención de prompts: `swarm_handoff` rechaza los handoffs que salen del ciclo.
+
+### Historial de cada agente
+
+Todo `git_handoff` (salvo el del specifier al despachar una feature) lleva, después de los headers, un resumen para el humano con `## Cambios` (al menos un ítem: archivo, qué cambió y por qué), `## Decisiones` y `## Pendientes`; una revisión fallida usa `## Defectos`. `swarm_handoff` rechaza el borrador sin él. El daemon guarda cada entrega en `.swarmforge/history/history.jsonl` y en un `.md` legible por tarea (`.swarmforge/history/<tarea>/NNN-<de>-to-<para>.md`), y el scheduler guarda la última pantalla de cada rol al terminar un turno (`.swarmforge/history/last/<rol>.txt`), sea cual sea el agente. La TUI muestra los últimos mensajes y la última respuesta del rol elegido en el panel de detalle; `h` abre todo.
+
+### Estados, avisos y roles estacionados
+
+- La TUI toma el estado de cada rol (trabajando, esperando, bloqueado) de herdr, por el pane del rol. Cuando un agente pide confirmación suena un aviso, aunque estés dentro de la terminal de otro agente, y se repite cada 2 minutos mientras siga esperando (`SWARMTUI_REMIND_MS`, `0` avisa una sola vez).
+- Al arrancar, el swarm instala la integración de herdr de cada agente configurado que la tenga (`claude`, `opencode`, `codex`, `copilot`, `grok`, `hermes`, `pi`), para que el estado lo informe el agente y no se adivine leyendo la pantalla. `kiro-cli` no tiene integración: su estado depende de la lectura de pantalla y puede tardar en reflejarse.
+- Los roles se estacionan al quedar libres. El specifier, que conversa con vos, se estaciona tras 2 minutos inactivo sin trabajo pendiente (`SWARMFORGE_SPECIFIER_IDLE_MS`); cuando le llega trabajo o le das `Enter` en la TUI, retoma su sesión.
 
 ## Plan de features
 

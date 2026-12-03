@@ -23,6 +23,31 @@ commit: <10-character-commit-abbrev>
 - The reviewer adds one more required header to every `git_handoff`: `verdict: pass`
   or `verdict: fail`. No other role may send `verdict`.
 
+- After the headers, a blank line and then a summary for the human. It is
+  required for every `git_handoff` except the specifier's (the swarm refuses the
+  draft without it) and it is kept in the swarm's history, where the human reads
+  what each agent did. Write it in the plan's language, for a developer who did
+  not watch the work:
+
+```text
+## Cambios
+- src/http/auth.ts: valida la API key antes de llamar al banco (antes se llamaba sin clave).
+- tests/http/auth.test.ts: casos de clave vacía y con espacios.
+
+## Decisiones
+- La clave inválida responde 401 con AUTH_INVALID, como pide D12.
+
+## Pendientes
+- Ninguno.
+```
+
+  - `## Cambios` (or `## Changes`) needs at least one `- ` item: the file or
+    area, what changed and why. A failing review lists its findings under
+    `## Defectos` (or `## Defects`) instead, each with file and line.
+  - `## Decisiones`: choices you made that the next role or the human should
+    know. `## Pendientes`: what is left, or "Ninguno".
+  - Keep it short: a few lines per section, no diffs or logs.
+
 ## Routing Table
 The swarm is a cycle. Each role has a fixed set of allowed recipients:
 
@@ -68,7 +93,7 @@ message: <one line, max 80 chars>
 - If `swarm_handoff` reports validation errors, repair the draft and rerun it.
 - After a successful send, the helper removes the draft file. If you need to
   remove a stale draft manually, use `rm <draft-file>`, not `rm -f`.
-- Do not write long handoff bodies. The helper generates the delivered payload.
+- Keep handoff bodies to that summary. The helper generates the rest of the delivered payload.
 - Do not send herdr pane notifications directly.
 - Do not hand-edit, merge, stage, or commit handoff runtime state.
 

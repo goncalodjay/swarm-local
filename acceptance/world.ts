@@ -3,6 +3,7 @@ import path from "node:path";
 import os from "node:os";
 import { App, type TuiIO } from "../tui/src/app.ts";
 import { parseRoles } from "../tui/src/roles.ts";
+import { parseHistory } from "../tui/src/history.ts";
 import { readHandoffSnapshot } from "../tui/src/handoffs.ts";
 import { appendLogEntry, logPathForRoot } from "../tui/src/log.ts";
 import { parseLifecycles } from "../tui/src/io.ts";
@@ -59,6 +60,15 @@ export class TestIO implements TuiIO {
 
   readSnapshot(role: Role): HandoffSnapshot {
     return readHandoffSnapshot(path.join(role.worktreePath, ".swarmforge", "handoffs"));
+  }
+
+  historyText = "";
+  lastAnswers: Record<string, string> = {};
+  readHistory() {
+    return parseHistory(this.historyText);
+  }
+  readLastAnswer(role: string): string | null {
+    return this.lastAnswers[role] ?? null;
   }
 
   wakeRequests: string[] = [];

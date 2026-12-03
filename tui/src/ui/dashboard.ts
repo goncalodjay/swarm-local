@@ -194,12 +194,44 @@ function buildDetailPanel(renderer: CliRenderer, theme: Theme, model: FrameModel
     paddingLeft: 1,
     paddingRight: 1,
   });
-  for (const [index, line] of detailLines(agent).entries()) {
+  const lines = [...detailLines(agent), ...(model.recent.length > 0 ? [{ text: "", tone: "muted" as const }, ...model.recent] : [])];
+  for (const [index, line] of lines.entries()) {
     box.add(text(renderer, {
       id: `detail-${index}`,
       content: line.text,
       fg: detailLineColor(theme, line),
       ...(line.tone === "muted" ? { attributes: TextAttributes.DIM } : {}),
+    }));
+  }
+  return box;
+}
+
+function buildHistoryPanel(
+  renderer: CliRenderer,
+  theme: Theme,
+  view: NonNullable<FrameModel["historyView"]>,
+  rows: number,
+): Renderable {
+  const box = new BoxRenderable(renderer, {
+    id: "history",
+    flexGrow: 1,
+    border: true,
+    borderColor: theme.borderFocus,
+    title: `History — ${view.role}  (↑/↓ scroll · h/Esc close)`,
+    titleColor: theme.accentPrimary,
+    backgroundColor: theme.bgSurface,
+    flexDirection: "column",
+    paddingLeft: 1,
+    paddingRight: 1,
+  });
+  const visible = view.lines.slice(view.scroll, view.scroll + Math.max(1, rows - 8));
+  for (const [index, line] of visible.entries()) {
+    const heading = /^\d{2}-\d{2} \d{2}:\d{2}  /.test(line) || /^(Last answer|Messages)/.test(line);
+    box.add(text(renderer, {
+      id: `history-${index}`,
+      content: line,
+      fg: heading ? theme.fgDefault : theme.fgMuted,
+      ...(heading ? { attributes: TextAttributes.BOLD } : {}),
     }));
   }
   return box;
@@ -340,8 +372,12 @@ export function buildFrame(renderer: CliRenderer, theme: Theme, model: FrameMode
     gap: 1,
     backgroundColor: theme.bgBase,
   });
-  body.add(buildAgentsPanel(renderer, theme, model));
-  body.add(buildDetailPanel(renderer, theme, model));
+  if (model.historyView) {
+    body.add(buildHistoryPanel(renderer, theme, model.historyView, model.terminalSize.rows));
+  } else {
+    body.add(buildAgentsPanel(renderer, theme, model));
+    body.add(buildDetailPanel(renderer, theme, model));
+  }
   root.add(body);
 
   root.add(buildFooter(renderer, theme, model));
