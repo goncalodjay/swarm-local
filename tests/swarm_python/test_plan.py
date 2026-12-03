@@ -74,8 +74,8 @@ def write_plan(plan_dir, plan, with_files=True, general_lines=5):
     (plan_dir / "features").mkdir(parents=True, exist_ok=True)
     if with_files:
         (plan_dir / "general.md").write_text("\n".join(["overview"] * general_lines) + "\n", encoding="utf-8")
-        for f in plan["features"]:
-            (plan_dir / "features" / f"{f['id']}.md").write_text(feature_md(f["id"]), encoding="utf-8")
+        for _i, f in enumerate(plan["features"], 1):
+            (plan_dir / "features" / planlib.expected_feature_name(_i, len(plan["features"]), f['id'])).write_text(feature_md(f["id"]), encoding="utf-8")
         (plan_dir / "decisions.md").write_text(decisions_md(), encoding="utf-8")
     planlib.save(plan_dir, plan)
     if plan.get("status") == "approved":
@@ -132,14 +132,14 @@ class SchemaTests(PlanTestCase):
     def test_missing_feature_file_is_an_error(self):
         plan = make_plan()
         write_plan(self.dir, plan)
-        (self.dir / "features" / "b.md").unlink()
+        planlib.feature_file(self.dir, "b").unlink()
         errors, _ = planlib.validate(plan, self.dir)
         self.assertTrue(any("missing its file" in e and "b.md" in e for e in errors))
 
     def test_size_problems_only_warn(self):
         plan = make_plan([feature("a", est_lines=5000)])
         write_plan(self.dir, plan, general_lines=450)
-        (self.dir / "features" / "a.md").write_text(feature_md("a") + "x\n" * 450, encoding="utf-8")
+        planlib.feature_file(self.dir, "a").write_text(feature_md("a") + "x\n" * 450, encoding="utf-8")
         errors, warnings = planlib.validate(plan, self.dir)
         self.assertEqual(errors, [])
         self.assertEqual(len(warnings), 3)
@@ -352,7 +352,7 @@ class ApprovalTests(PlanTestCase):
         self.assertEqual(self.gate(), [])
 
     def test_feature_markdown_change_is_rejected(self, _r):
-        (self.dir / "features" / "a.md").write_text(feature_md("a") + "sneaky edit\n", encoding="utf-8")
+        planlib.feature_file(self.dir, "a").write_text(feature_md("a") + "sneaky edit\n", encoding="utf-8")
         self.assertIn("plan content changed since approval", self.gate()[0])
 
     def test_general_markdown_change_is_rejected(self, _r):
@@ -370,7 +370,7 @@ class ApprovalTests(PlanTestCase):
         self.assertEqual(self.gate(), [])
 
     def test_reapproving_records_the_new_content(self, _r):
-        (self.dir / "features" / "a.md").write_text(feature_md("a") + "revised\n", encoding="utf-8")
+        planlib.feature_file(self.dir, "a").write_text(feature_md("a") + "revised\n", encoding="utf-8")
         self.assertTrue(self.gate())
         code = plan_cli.main(["approve"], plan_dir=self.dir, env={})
         self.assertEqual(code, 0)
@@ -1095,7 +1095,7 @@ class DecisionsParsingTests(PlanTestCase):
         (self.dir / "decisions.md").write_bytes(b"\xef\xbb\xbf" + body.encode("utf-8"))
         self.assertEqual(len(planlib.settled_decisions(self.dir)), 5)
         md = feature_md("a").replace("\n", "\r\n")
-        (self.dir / "features" / "a.md").write_bytes(b"\xef\xbb\xbf" + md.encode("utf-8"))
+        planlib.feature_file(self.dir, "a").write_bytes(b"\xef\xbb\xbf" + md.encode("utf-8"))
         errors, _ = planlib.validate(plan, self.dir)
         self.assertEqual(errors, [])
 
@@ -1103,7 +1103,7 @@ class DecisionsParsingTests(PlanTestCase):
         plan = make_plan(status="draft")
         write_plan(self.dir, plan)
         (self.dir / "decisions.md").unlink()
-        (self.dir / "features" / "a.md").write_text("# a\n", encoding="utf-8")
+        planlib.feature_file(self.dir, "a").write_text("# a\n", encoding="utf-8")
         errors, _ = planlib.validate(plan, self.dir)
         text = "\n".join(errors)
         self.assertIn("at least 5 entries", text)
@@ -1127,7 +1127,7 @@ class LegacyApprovedPlanTests(PlanTestCase):
         self.assertEqual(planlib.check_specifier_to_coder(self.dir, "a"), [])
 
     def test_gate_still_enforces_hash_and_structure(self):
-        (self.dir / "features" / "a.md").write_text("tampered\n", encoding="utf-8")
+        planlib.feature_file(self.dir, "a").write_text("tampered\n", encoding="utf-8")
         self.assertIn("plan content changed since approval", planlib.check_specifier_to_coder(self.dir, "a")[0])
         plan = planlib.load(self.dir)
         plan["features"][0]["acceptance"] = []
@@ -1149,6 +1149,7 @@ class LegacyApprovedPlanTests(PlanTestCase):
         for fid in ("a", "b", "c"):
             (self.dir / "features" / f"{fid}.md").write_text(feature_md(fid), encoding="utf-8")
         with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(plan_cli.main(["renumber"], plan_dir=self.dir, env={}), 0)
             self.assertEqual(plan_cli.main(["approve"], plan_dir=self.dir, env={}), 0)
         self.assertEqual(planlib.check_specifier_to_coder(self.dir, "a"), [])
 
@@ -1157,7 +1158,7 @@ class FeatureSectionTests(PlanTestCase):
     def setUp(self):
         super().setUp()
         write_plan(self.dir, make_plan([feature("a")]))
-        self.md = self.dir / "features" / "a.md"
+        self.md = planlib.feature_file(self.dir, "a")
 
     def errors(self):
         return planlib.feature_section_errors(self.md)
@@ -1242,6 +1243,91 @@ class FeatureSectionParsingTests(unittest.TestCase):
             path = Path(tmp) / "a.md"
             path.write_bytes(b"\xef\xbb\xbf" + feature_md("a").replace("\n", "\r\n").encode("utf-8"))
             self.assertEqual(planlib.feature_section_errors(path), [])
+
+
+class ReadingOrderTests(PlanTestCase):
+    """Features must be read and handed over in dependency order, and their
+    files numbered so a listing shows that order."""
+
+    def files(self):
+        return sorted(p.name for p in (self.dir / "features").glob("*.md"))
+
+    def test_files_are_numbered_in_reading_order(self):
+        write_plan(self.dir, make_plan())
+        self.assertEqual(self.files(), ["01-a.md", "02-b.md", "03-c.md"])
+        self.assertEqual(planlib.feature_file(self.dir, "b").name, "02-b.md")
+
+    def test_a_feature_listed_before_its_dependency_is_an_error(self):
+        write_plan(self.dir, make_plan([feature("b", ["a"]), feature("a")]))
+        errors, _ = planlib.validate(planlib.load(self.dir), self.dir)
+        self.assertTrue(any("listed before a, which it depends on" in e for e in errors), errors)
+
+    def test_an_unnumbered_file_is_an_error_naming_the_expected_name(self):
+        write_plan(self.dir, make_plan())
+        planlib.feature_file(self.dir, "a").rename(self.dir / "features" / "a.md")
+        errors, _ = planlib.validate(planlib.load(self.dir), self.dir)
+        self.assertTrue(any("a.md must be named 01-a.md" in e for e in errors), errors)
+
+    def test_a_legacy_plan_still_resolves_and_passes_the_gate(self):
+        write_plan(self.dir, make_plan())
+        for fid in ("a", "b", "c"):
+            planlib.feature_file(self.dir, fid).rename(self.dir / "features" / f"{fid}.md")
+        self.assertEqual(planlib.feature_file(self.dir, "a").name, "a.md")
+        errors, _ = planlib.validate(planlib.load(self.dir), self.dir, interview=False)
+        self.assertEqual(errors, [])
+
+    def test_ids_that_share_a_suffix_resolve_to_their_own_file(self):
+        write_plan(self.dir, make_plan([feature("a"), feature("ba", ["a"])]))
+        self.assertEqual(planlib.feature_file(self.dir, "a").name, "01-a.md")
+        self.assertEqual(planlib.feature_file(self.dir, "ba").name, "02-ba.md")
+
+    def test_dependency_order_is_stable(self):
+        feats = [feature("c", ["b"]), feature("x"), feature("b", ["a"]), feature("a")]
+        order = [f["id"] for f in planlib.dependency_order(feats)]
+        self.assertEqual(order, ["x", "a", "b", "c"])
+
+    def test_dependency_order_refuses_a_cycle(self):
+        with self.assertRaises(planlib.PlanError):
+            planlib.dependency_order([feature("a", ["b"]), feature("b", ["a"])])
+
+    def test_renumber_reorders_renames_and_writes_the_reading_order(self):
+        write_plan(self.dir, make_plan([feature("c", ["b"]), feature("b", ["a"]), feature("a")]), with_files=False)
+        (self.dir / "general.md").write_text("overview\n", encoding="utf-8")
+        (self.dir / "decisions.md").write_text(decisions_md(), encoding="utf-8")
+        # c is listed first, so it holds the 01 name before renumbering.
+        for name, fid in (("01-c.md", "c"), ("b.md", "b"), ("a.md", "a")):
+            (self.dir / "features" / name).write_text(feature_md(fid), encoding="utf-8")
+
+        moved = planlib.renumber(self.dir)
+
+        self.assertEqual(self.files(), ["01-a.md", "02-b.md", "03-c.md"])
+        self.assertIn(("01-c.md", "03-c.md"), moved)
+        self.assertIn("# c", (self.dir / "features" / "03-c.md").read_text(encoding="utf-8"))
+        plan = planlib.load(self.dir)
+        self.assertEqual([f["id"] for f in plan["features"]], ["a", "b", "c"])
+        self.assertEqual(planlib.validate(plan, self.dir)[0], [])
+        general = (self.dir / "general.md").read_text(encoding="utf-8")
+        self.assertIn("1. `01-a.md`", general)
+        self.assertIn("3. `03-c.md`: C (after: b)", general)
+
+    def test_renumber_is_idempotent_and_keeps_one_order_block(self):
+        plan = make_plan()
+        plan["language"] = "es"
+        write_plan(self.dir, plan)
+        planlib.renumber(self.dir)
+        self.assertEqual(planlib.renumber(self.dir), [])
+        general = (self.dir / "general.md").read_text(encoding="utf-8")
+        self.assertEqual(general.count(planlib.ORDER_START), 1)
+        self.assertIn("## Orden de lectura", general)
+        self.assertIn("(después de: a)", general)
+
+    def test_status_lists_features_with_their_number(self):
+        write_plan(self.dir, make_plan())
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            plan_cli.main(["status"], plan_dir=self.dir, env={})
+        self.assertRegex(out.getvalue(), r"01\. \S+\s+a\n")
+        self.assertRegex(out.getvalue(), r"03\. \S+\s+c\n")
 
 
 if __name__ == "__main__":

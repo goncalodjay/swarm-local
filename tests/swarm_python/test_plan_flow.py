@@ -155,8 +155,9 @@ class FlowCase(unittest.TestCase):
         plan.setdefault("flow_version", planlib.FLOW_VERSION)
         (self.plan_dir / "features").mkdir(parents=True, exist_ok=True)
         (self.plan_dir / "general.md").write_text("overview\n", encoding="utf-8")
-        for f in features:
-            (self.plan_dir / "features" / f"{f['id']}.md").write_text(feature_md(f["id"]), encoding="utf-8")
+        for i, f in enumerate(features, 1):
+            name = planlib.expected_feature_name(i, len(features), f["id"])
+            (self.plan_dir / "features" / name).write_text(feature_md(f["id"]), encoding="utf-8")
         (self.plan_dir / "decisions.md").write_text(decisions_md(), encoding="utf-8")
         planlib.save(self.plan_dir, plan)
         planlib.record_approval(self.plan_dir)
