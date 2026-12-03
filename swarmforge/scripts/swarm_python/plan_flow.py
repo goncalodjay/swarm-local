@@ -160,57 +160,60 @@ def _position(feats, feature):
     return 1
 
 
+# Headings of the PR text the swarm adds itself, by plan language. The
+# description proper is the architect's, written in that language.
+PR_TEXT = {
+    "es": {"summary": "Resumen", "acceptance": "Criterios de aceptación",
+           "series": "Parte {i} de {n}.", "previous": "PR anterior: {url}"},
+    "en": {"summary": "Summary", "acceptance": "Acceptance criteria",
+           "series": "Part {i} of {n}.", "previous": "Previous PR: {url}"},
+}
+
+
+def pr_language(plan):
+    lang = str(plan.get("language") or "").strip().lower()[:2]
+    return lang if lang in PR_TEXT else "en"
+
+
 def pr_title(plan, feature):
     feats = planlib._features(plan)
     index = _position(feats, feature)
-    return f"{feature.get('title', feature.get('id', ''))} ({plan.get('title', plan.get('id', ''))}, {index}/{len(feats)})"
+    return f"{feature.get('title', feature.get('id', ''))} ({index}/{len(feats)})"
 
 
 def build_pr_body(plan, feature, metrics=None, previous_url=""):
-    """PR description (English). Advisory numbers only: ~400 lines never blocks.
+    """PR description for a human reviewer, in the plan's language.
 
-    Documentation intent: the plan, specs and briefs live in the ignored
-    `.swarmforge/plan/` directory, so they are never part of the pushed commit.
-    The commit is pushed exactly as the architect handed it over."""
+    The architect's completion report IS the description (what changed, by
+    area, how, how to test it). When it already has its own headings it is
+    used as written; otherwise it goes under a summary heading after the
+    feature's summary. Nothing names the roles or the swarm, and the plan
+    metrics stay in the plan (`swarm-kura plan status`): `metrics` is kept
+    in the signature for callers, not printed.
+
+    The plan, specs and briefs live in the ignored `.swarmforge/plan/`
+    directory, so they are never part of the pushed commit."""
+    text = PR_TEXT[pr_language(plan)]
     feats = planlib._features(plan)
     index = _position(feats, feature)
-    lines = ["## Summary", "", str(feature.get("summary", "")).strip() or "(no summary)", ""]
     report = str(feature.get("report", "")).strip()[:MAX_REPORT_CHARS]
-    if report:
-        lines += ["## Architect report", "", report, ""]
-    lines += ["## Acceptance criteria", ""]
-    lines += [f"- [ ] {a}" for a in feature.get("acceptance", [])]
-    lines += ["", "## Plan metrics (advisory)", ""]
-    if metrics:
-        prod = metrics.get("prod_lines", 0)
-        target = planlib.LINE_GUIDE
-        lines.append(
-            f"- Production lines changed: ~{prod} (target ~{target}, "
-            f"{'over target' if prod > target else 'within target'})"
-        )
-        outside = metrics.get("outside_allowed") or []
-        if outside:
-            shown = ", ".join(f"`{p}`" for p in outside[:15])
-            more = f" (+{len(outside) - 15} more)" if len(outside) > 15 else ""
-            lines.append(f"- Files outside allowed_paths: {len(outside)}: {shown}{more}")
-        else:
-            lines.append("- Files outside allowed_paths: none")
+    summary = str(feature.get("summary", "")).strip()
+    if re.search(r"(?m)^#{1,3} ", report):
+        lines = [report, ""]
     else:
-        lines.append("- Size and scope metrics are not available for this feature")
-    rounds = feature.get("review_rounds", 0)
-    lines.append(
-        f"- Review rounds: {rounds if isinstance(rounds, int) and not isinstance(rounds, bool) else 0}; "
-        f"escalated to the architect: {'yes' if feature.get('escalated') else 'no'}"
-    )
-    lines += ["", f"Previous feature PR: {previous_url}" if previous_url else "Previous feature PR: none (first PR of the plan)"]
-    lines += [
-        "",
-        "---",
-        f"Opened automatically by SwarmForge (plan `{plan.get('id', '')}`, feature {index} of {len(feats)}). "
-        "The swarm never merges PRs: review and merge this one, and it will detect the merge "
-        "and continue with the next feature.",
-    ]
-    return "\n".join(lines) + "\n"
+        lines = [f"## {text['summary']}", ""]
+        lines += [part for part in (summary, report) if part]
+        lines.append("")
+    acceptance = [a for a in feature.get("acceptance", []) if str(a).strip()]
+    if acceptance:
+        lines += [f"## {text['acceptance']}", ""]
+        lines += [f"- [ ] {a}" for a in acceptance]
+        lines.append("")
+    footer = text["series"].format(i=index, n=len(feats))
+    if previous_url:
+        footer += " " + text["previous"].format(url=previous_url)
+    lines.append(footer)
+    return "\n".join(lines).rstrip() + "\n"
 
 
 def extract_report(body):
@@ -503,7 +506,8 @@ class PlanFlow:
                 False, f"The commit was pushed to '{branch}' but gh pr create failed: "
                        f"{self._last_gh_error or 'no PR url returned'}", "")
         planlib.update_feature(self.plan_dir, feature_id, pr_url=url, published_at=now_iso(),
-                               pub_branch=branch, pr_closed_at=None)
+                               pub_branch=branch, pr_closed_at=None,
+                               **({"metrics": metrics} if metrics else {}))
         self._log("published", feature_id, url)
         return PublishResult(True, f"Published {feature_id}: {url}", url)
 
