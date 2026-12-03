@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { App, HERDR_STALE_POLLS, STARTUP_TIMEOUT_MS, type Alerts, type TuiIO } from "../src/app.ts";
+import { App, HERDR_STALE_POLLS, STARTUP_TIMEOUT_MS, WAKE_TIMEOUT_MS, type Alerts, type TuiIO } from "../src/app.ts";
 import { findAgentForRole, type HerdrAgent } from "../src/herdr.ts";
 import { frameModel } from "../src/render.ts";
 import { menuItemIndex, menuItems } from "../src/menu.ts";
@@ -56,6 +56,11 @@ class FakeIO implements TuiIO {
 
   queryHerdrAgents(): Promise<HerdrAgent[] | null> {
     return Promise.resolve(this.herdrAgents);
+  }
+
+  wakeRequests: string[] = [];
+  requestWake(role: string): void {
+    this.wakeRequests.push(role);
   }
 
   stopSwarm(): Promise<void> {
@@ -211,7 +216,7 @@ test("an unexpected session end returns to the dashboard with a non-transient er
   assert.equal(app.attachError, "server disconnected unexpectedly");
 });
 
-test("enter on a parked agent opens its terminal so the human can resume it", async () => {
+test("enter on a parked agent wakes it and opens its terminal once it runs", async () => {
   const io = new FakeIO();
   io.lifecycles = { specifier: "running", coder: "parked" };
   io.herdrStatus("specifier", "idle");
@@ -220,13 +225,53 @@ test("enter on a parked agent opens its terminal so the human can resume it", as
   await settle(app);
   app.selection = 1;
   app.focus = "agents";
+  await app.press("enter");
+  assert.deepEqual(io.wakeRequests, ["coder"]);
+  assert.equal(app.view, "dashboard");
+  assert.match(app.hint ?? "", /waking coder/);
+  assert.deepEqual(io.attaches, []);
+  app.selection = 0; // the human may move meanwhile
+  io.lifecycles = { specifier: "running", coder: "running" };
+  await settle(app);
+  assert.equal(app.view, "attached");
+  assert.equal(app.selection, 1);
+  io.detach();
+  await settle(app);
+  assert.deepEqual(io.attaches, [{ session: "w2", pane: "w2:p1", socket: "/tmp/swarmforge/test.sock" }]);
+  assert.equal(app.waking, null);
+});
+
+test("enter again while an agent wakes opens its shell right away", async () => {
+  const io = new FakeIO();
+  io.lifecycles = { coder: "parked" };
+  const app = new App(io);
+  app.start();
+  app.selection = 1;
+  app.focus = "agents";
+  await app.press("enter");
   const attaching = app.press("enter");
   assert.equal(app.view, "attached");
   io.detach();
   await attaching;
-  assert.deepEqual(io.attaches, [{ session: "w2", pane: "w2:p1", socket: "/tmp/swarmforge/test.sock" }]);
-  assert.equal(app.attachError, null);
+  assert.equal(io.attaches.length, 1);
   assert.ok(io.logCalls.some((c) => c.event === "attach_start" && c.fields.lifecycle === "parked"));
+});
+
+test("an agent that does not wake in time has its shell opened to resume by hand", async () => {
+  const io = new FakeIO();
+  io.lifecycles = { coder: "parked" };
+  const app = new App(io);
+  let now = 0;
+  app.now = () => now;
+  app.start();
+  app.selection = 1;
+  app.focus = "agents";
+  await app.press("enter");
+  now = WAKE_TIMEOUT_MS;
+  await settle(app);
+  assert.equal(app.view, "attached");
+  assert.match(app.attachError ?? "", /did not start/);
+  io.detach();
 });
 
 test("a role with no recorded pane still attaches (the io falls back to the full client)", async () => {
@@ -256,7 +301,7 @@ test("enter on a running agent still attaches when others are parked", async () 
   assert.deepEqual(io.attaches, [{ session: "w2", pane: "w2:p1", socket: "/tmp/swarmforge/test.sock" }]);
 });
 
-test("starting and failed agents open their terminal too", async () => {
+test("a starting agent opens at once and a failed one is woken first", async () => {
   for (const lifecycle of ["starting", "failed"] as const) {
     const io = new FakeIO();
     io.lifecycles = { coder: lifecycle };
@@ -267,7 +312,8 @@ test("starting and failed agents open their terminal too", async () => {
     const attaching = app.press("enter");
     io.detach();
     await attaching;
-    assert.equal(io.attaches.length, 1, lifecycle);
+    assert.equal(io.attaches.length, lifecycle === "starting" ? 1 : 0, lifecycle);
+    assert.deepEqual(io.wakeRequests, lifecycle === "failed" ? ["coder"] : [], lifecycle);
     assert.equal(app.attachError, null);
   }
 });

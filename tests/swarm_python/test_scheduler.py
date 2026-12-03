@@ -194,7 +194,7 @@ class SchedulerTest(unittest.TestCase):
         self.s.tick(self.state)
         self.assertEqual(self.state["coder"]["status"], "running")
 
-    def test_specifier_is_only_parked_after_it_forwarded_work(self):
+    def test_specifier_is_parked_quickly_once_it_forwarded_work(self):
         self.s.tick(self.state)
         self.clock.now += 30
         self.idle("specifier")
@@ -209,6 +209,63 @@ class SchedulerTest(unittest.TestCase):
         self.clock.now += sched.PARK_GRACE_S + 1
         self.s.tick(self.state)
         self.assertEqual(self.state["specifier"]["status"], "parked")
+
+    def test_a_quiet_specifier_is_parked_after_two_minutes(self):
+        self.assertEqual(sched.SPECIFIER_IDLE_S, 120)
+        self.s.tick(self.state)
+        self.clock.now += 30
+        self.idle("specifier")
+        self.s.tick(self.state)  # starts the idle clock
+        self.clock.now += sched.SPECIFIER_IDLE_S - 1
+        self.s.tick(self.state)
+        self.assertEqual(self.state["specifier"]["status"], "running")
+        self.clock.now += 2
+        self.s.tick(self.state)
+        self.assertEqual(self.state["specifier"]["status"], "parked")
+        self.assertEqual(self.herdr.stopped, [self.row("specifier").pane_id])
+
+    def test_a_specifier_talking_to_the_human_is_not_parked(self):
+        self.s.tick(self.state)
+        self.clock.now += 30
+        for _ in range(10):
+            self.herdr.status[self.row("specifier").pane_id] = "working"
+            self.s.tick(self.state)
+            self.clock.now += 60
+        self.assertEqual(self.state["specifier"]["status"], "running")
+
+    def test_a_wake_request_launches_a_parked_role_once(self):
+        wake = Path(self.tmp.name) / "wake"
+        wake.mkdir()
+        self.s.wake_dir = wake
+        self.state["specifier"]["status"] = "parked"
+        (wake / "architect").write_text("")
+        self.s.tick(self.state)
+        self.assertEqual([r for r, _ in self.launches], ["architect"])
+        self.assertEqual(self.state["architect"]["status"], "running")
+        self.assertFalse((wake / "architect").exists())
+        self.s.tick(self.state)
+        self.assertEqual(len(self.launches), 1)
+
+    def test_a_wake_request_retries_a_failed_role(self):
+        wake = Path(self.tmp.name) / "wake"
+        wake.mkdir()
+        self.s.wake_dir = wake
+        self.state["specifier"]["status"] = "parked"
+        self.state["coder"]["status"] = "failed"
+        self.state["coder"]["fast_exits"] = sched.MAX_FAST_EXITS
+        (wake / "coder").write_text("")
+        self.s.tick(self.state)
+        self.assertEqual(self.state["coder"]["status"], "running")
+
+    def test_a_wake_request_for_a_running_role_is_dropped(self):
+        wake = Path(self.tmp.name) / "wake"
+        wake.mkdir()
+        self.s.wake_dir = wake
+        self.s.tick(self.state)
+        (wake / "specifier").write_text("")
+        self.s.tick(self.state)
+        self.assertEqual(len(self.launches), 1)
+        self.assertFalse((wake / "specifier").exists())
 
     def test_agent_that_exits_on_its_own_is_parked(self):
         self.s.tick(self.state)
