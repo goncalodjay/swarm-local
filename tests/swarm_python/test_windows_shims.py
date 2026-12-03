@@ -71,7 +71,7 @@ class WindowsShimTest(unittest.TestCase):
             self.assertNotIn("also write `features/<id>.feature`", specifier)
             self.assertNotIn("Commit any `.feature` files first", specifier)
             self.assertIn("NEVER create or commit `.feature` files", specifier)
-            self.assertIn("create `features/<feature-id>.feature`", coder)
+            self.assertIn("create `.swarmforge/acceptance/features/<feature-id>.feature`", coder)
 
 
 def _git_bash():

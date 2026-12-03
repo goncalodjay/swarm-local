@@ -149,7 +149,7 @@ swarm-kura run                # levanta el swarm y abre la TUI (equivale a ./swa
 - sustituye los lenguajes en la constitución;
 - genera `swarmforge/swarmforge.conf` con una fila por rol (`specifier`, `coder`, `reviewer`, `architect`);
 - instala el toolchain Gherkin de tu plataforma en `.swarmforge/toolchain`;
-- agrega `.swarmforge/` y `.worktrees/` al `.gitignore`.
+- protege el repo para que nada del swarm se publique (ver [Nada del swarm en los commits](#nada-del-swarm-en-los-commits)).
 
 No pisa una instalación existente: para eso están `update` y `change`. Los lenguajes se pueden pasar de antemano con `swarm-kura init -l "TypeScript, SQL"`.
 
@@ -279,7 +279,7 @@ En cada proyecto:
   - `swarm` y `swarm.cmd`
   - `.swarmforge/toolchain` y el binario de la TUI
 
-  Se agregan `.swarmforge/` y `.worktrees/` al `.gitignore` si faltan; nunca se quita nada. Los lenguajes se leen de `project.prompt` o de `--languages`.
+  Las rutas del swarm pasan a `.git/info/exclude` (local, no se publica) y se quitan del `.gitignore` las líneas que versiones anteriores habían escrito; si cambió, el comando te avisa para que commitees ese `.gitignore`. Los lenguajes se leen de `project.prompt` o de `--languages`.
 - **`swarmforge.conf` se reconcilia, no se pisa.** Se conservan tus filas de agente y modelo para los roles que siguen en la plantilla. El wizard pregunta solo por los roles nuevos, y se quitan los que la plantilla ya no tiene (por ejemplo `refactorer`). La versión anterior queda como `swarmforge/swarmforge.conf.bak`. Los prompts de rol propios que la plantilla no trae se conservan, con un aviso.
 - **Antes de tocar nada** revisa tres cosas: si hay un swarm corriendo, si alguno de los archivos que va a sobrescribir tiene cambios sin commit y si hay worktrees sucios. Si no hay nada en riesgo, sigue sin preguntar. Si lo hay, lista exactamente qué, recomienda hacer commit y pide confirmación `(s/N)`:
   - `N` o Enter: cancela con código distinto de 0 y no modifica nada.
@@ -530,6 +530,18 @@ Alternativa: correr el swarm dentro de WSL/Linux, donde el build `linux-x64` fun
 Las herramientas se prueban en paralelo (timeout de 3 s cada una; si una se cuelga se mata su árbol de procesos). Si una herramienta se resuelve desde el `PATH` y no desde `.swarmforge/toolchain/bin`, el aviso y `.swarmforge/toolchain-check.txt` lo indican junto con la ruta usada. El swarm no descarga binarios por su cuenta.
 
 Para refrescar los precompilados (mantenimiento): `scripts/build_toolchain.sh linux-x64` y `scripts/build_toolchain.sh windows-x64` (o `--all`) reescriben `template/toolchain/<triple>/bin`. Los binarios se marcan como `binary` en `.gitattributes` para que Git no los altere.
+
+
+## Nada del swarm en los commits
+
+Los proyectos solo publican su propio código. El swarm nunca agrega nada suyo a la historia ni a un PR:
+
+- **`.git/info/exclude`**, no `.gitignore`: `swarm-kura init`, `swarm-kura update` y cada arranque del swarm agregan ahí `.swarmforge/`, `.worktrees/`, `swarmforge/`, `/features/`, `/acceptance/`, `/swarm` y `/swarm.cmd`. Ese archivo es local y cubre todos los worktrees; el `.gitignore` se publica, por eso ya no se toca (y se le quitan las líneas que versiones anteriores habían escrito).
+- **Hook `pre-commit` local** (`.git/hooks/pre-commit`, nunca se publica): rechaza un commit que incluya esas rutas, incluso con `git add -f`. Si el proyecto ya tiene su propio `pre-commit` o usa `core.hooksPath` (husky), no se toca.
+- **Control antes del PR**: si el commit final de una feature cambia alguna de esas rutas, el swarm no lo sube y avisa qué archivos son.
+- **Gherkin y acceptance locales**: los `.feature` y el pipeline de acceptance (steps, runtime, tests generados) viven en `.swarmforge/acceptance/` de cada worktree. El swarm copia esa carpeta del que envía al que recibe en cada handoff, así reviewer y architect prueban lo mismo que el coder. Lo que prueban los criterios de aceptación se cubre además con los tests propios del proyecto en `tests/`, que sí se commitean.
+
+Una ruta que el proyecto ya trackea a propósito (por ejemplo un `features/` propio) queda fuera de estas reglas.
 
 ## Notas de uso
 

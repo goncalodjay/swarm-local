@@ -1169,5 +1169,28 @@ class DeliveryTest(unittest.TestCase):
             self.assertTrue((root / "coder/.swarmforge/handoffs/inbox/new/m.handoff").exists())
 
 
+    def test_the_local_acceptance_suite_travels_with_the_handoff(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            roles = {
+                name: {"worktree-path": str(root / name), "pane-id": f"{name}:p1"}
+                for name in ("coder", "reviewer")
+            }
+            suite = root / "coder" / ".swarmforge" / "acceptance" / "features"
+            suite.mkdir(parents=True)
+            (suite / "login.feature").write_text("Feature: login\n", encoding="utf-8")
+            outbox = root / "coder" / ".swarmforge" / "handoffs" / "outbox"
+            outbox.mkdir(parents=True)
+            msg = outbox / "m.handoff"
+            msg.write_text("to: reviewer\ntask: login\n\nbody\n", encoding="utf-8")
+            original = handoffd.notify
+            handoffd.notify = lambda session, pane: None
+            try:
+                handoffd.deliver(roles, "s", "coder", msg, root / "log", root / "daemon")
+            finally:
+                handoffd.notify = original
+            copied = root / "reviewer" / ".swarmforge" / "acceptance" / "features" / "login.feature"
+            self.assertEqual(copied.read_text(encoding="utf-8"), "Feature: login\n")
+
 if __name__ == "__main__":
     unittest.main()

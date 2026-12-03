@@ -43,6 +43,7 @@ import uuid
 from collections import namedtuple
 from pathlib import Path
 
+from . import git_guard
 from . import plan as planlib
 from . import worktree_ops
 from .env import env_long
@@ -464,6 +465,13 @@ class PlanFlow:
             return PublishResult(
                 False, f"The final commit {final[:10]} does not descend from the recorded base "
                        f"commit {str(recorded_base)[:10]}; refusing to push it.", "")
+        leaked = self._swarm_files_in(recorded_base or base, final)
+        if leaked:
+            shown = ", ".join(leaked[:10]) + (f" (+{len(leaked) - 10} more)" if len(leaked) > 10 else "")
+            return PublishResult(
+                False, f"The final commit {final[:10]} adds or changes swarm files, which are never "
+                       f"published: {shown}. Remove them from the commit (they belong in "
+                       f".swarmforge/acceptance/ or stay untracked) and hand the feature over again.", "")
         branch = self._feature_branch(plan, feature)
         if republish:
             branch = next_revision_branch(branch)
@@ -500,6 +508,14 @@ class PlanFlow:
         return PublishResult(True, f"Published {feature_id}: {url}", url)
 
     _last_gh_error = ""
+
+    def _swarm_files_in(self, base, final):
+        """Paths of the swarm (features/, acceptance/, .swarmforge/...) that
+        the commit changes relative to its base."""
+        diff = self._g("diff", "--name-only", "--no-renames", "--diff-filter=ACMR", base, final)
+        if diff.rc != 0:
+            return []
+        return git_guard.swarm_paths_in(diff.out.splitlines(), Path(self.root))
 
     def _open_pr(self, plan, feature, base, branch, final, body):
         """Create the PR (body through a temp file) or reuse an OPEN one that

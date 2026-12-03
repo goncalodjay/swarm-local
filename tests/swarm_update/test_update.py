@@ -264,17 +264,24 @@ class UpdateTests(unittest.TestCase):
         self.assertTrue((old / "bin" / "gherkin-parser").is_file())
         self.assertFalse((old / "bin" / "gherkin-parser.exe").exists())
 
-    def test_gitignore_entries_are_appended_never_removed(self):
+    def test_swarm_paths_move_from_gitignore_to_the_local_exclude(self):
+        # .gitignore is tracked and pushed: the swarm's paths go to
+        # .git/info/exclude instead, and a local pre-commit guard is added.
         self.make_install()
         ignore = self.project / ".gitignore"
-        ignore.write_text("node_modules/\n", encoding="utf-8")
+        ignore.write_text("node_modules/\n.swarmforge/\n.worktrees/\n", encoding="utf-8")
         git(self.project, "commit", "-qam", "ignore")
         result = run_update(self.project, "--languages", "Go")
         self.assertEqual(result.returncode, 0, result.stderr)
-        lines = ignore.read_text(encoding="utf-8").splitlines()
-        self.assertEqual(lines[0], "node_modules/")
-        self.assertIn(".swarmforge/", lines)
-        self.assertIn(".worktrees/", lines)
+        self.assertEqual(ignore.read_text(encoding="utf-8").splitlines(), ["node_modules/"])
+        self.assertIn("Commiteá ese cambio del .gitignore", result.stdout + result.stderr)
+        exclude = (self.project / ".git" / "info" / "exclude").read_text(encoding="utf-8").splitlines()
+        for line in (".swarmforge/", ".worktrees/", "/features/", "/acceptance/"):
+            self.assertIn(line, exclude)
+        # This fixture commits the launcher, so it counts as tracked on purpose.
+        self.assertNotIn("/swarm", exclude)
+        hook = (self.project / ".git" / "hooks" / "pre-commit").read_text(encoding="utf-8")
+        self.assertIn("swarmforge-guard", hook)
 
 
 

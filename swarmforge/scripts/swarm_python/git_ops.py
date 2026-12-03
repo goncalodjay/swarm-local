@@ -3,54 +3,15 @@ from pathlib import Path
 
 from .proc import sh, sh_ok, sh_out
 
-# Paths the swarm puts in the project: the runtime state, the worktrees and
-# the copy of the scripts that every role worktree carries. They are excluded
-# from git so a worktree never looks dirty because of them (a dirty worktree
-# blocks the post-merge sync, and with it the dispatch of the next feature).
-RUNTIME_EXCLUDES = (".swarmforge/", ".worktrees/", "swarmforge/")
-
-
-def ensure_in_file(file: Path, pattern: str):
-    file.parent.mkdir(parents=True, exist_ok=True)
-    if not file.exists():
-        file.write_text("")
-    lines = set(file.read_text(encoding="utf-8").splitlines())
-    if pattern not in lines:
-        with file.open("a", encoding="utf-8") as f:
-            f.write(pattern + "\n")
-
-
-def ensure_initial_gitignore(working_dir: Path):
-    gitignore = working_dir / ".gitignore"
-    if not gitignore.exists():
-        gitignore.write_text(".swarmforge/\n.worktrees/\n")
-        return
-    ensure_in_file(gitignore, ".swarmforge/")
-    ensure_in_file(gitignore, ".worktrees/")
-
-
-def _tracked(working_dir: Path, pattern: str):
-    """True when the project tracks that path on purpose (a vendored swarmforge/)."""
-    out = sh_out(["git", "-C", str(working_dir), "ls-files", "--", pattern])
-    return bool(out)
+from . import git_guard
 
 
 def ensure_runtime_git_excludes(working_dir: Path):
-    """Keep the swarm's own paths out of git's way.
-
-    `info/exclude` lives in the repository's COMMON dir, so the patterns apply
-    to the master checkout AND to every worktree: one write covers them all.
-    A path the project tracks on purpose (a vendored swarmforge/) is left
-    alone: excluding a tracked path would only hide it from `git status`."""
-    exclude_file = Path(
-        sh_out(
-            ["git", "-C", str(working_dir), "rev-parse", "--git-path", "info/exclude"]
-        )
-    )
-    for pattern in RUNTIME_EXCLUDES:
-        if _tracked(working_dir, pattern):
-            continue
-        ensure_in_file(exclude_file, pattern)
+    """Keep the swarm's own paths out of git: info/exclude for every
+    worktree, plus the local pre-commit guard (see git_guard). A dirty
+    worktree would also block the post-merge sync, so this runs on every
+    start."""
+    return git_guard.protect(working_dir)
 
 
 def init_repo_if_missing(working_dir: Path):
@@ -58,9 +19,11 @@ def init_repo_if_missing(working_dir: Path):
         return
     sh(["git", "init", str(working_dir)])
     sh(["git", "-C", str(working_dir), "branch", "-M", "master"])
-    ensure_initial_gitignore(working_dir)
+    # Exclude before the first `git add .`, so the swarm's files never enter
+    # the history; nothing is written into a .gitignore.
+    git_guard.protect(working_dir)
     sh(["git", "-C", str(working_dir), "add", "."])
-    sh(["git", "-C", str(working_dir), "commit", "-m", "Initial swarmforge repository"])
+    sh(["git", "-C", str(working_dir), "commit", "-m", "Initial commit"])
 
 
 class WorktreeError(RuntimeError):
