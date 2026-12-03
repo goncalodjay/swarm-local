@@ -61,6 +61,11 @@ export class TestIO implements TuiIO {
     return readHandoffSnapshot(path.join(role.worktreePath, ".swarmforge", "handoffs"));
   }
 
+  wakeRequests: string[] = [];
+  requestWake(role: string): void {
+    this.wakeRequests.push(role);
+  }
+
   stopSwarm(): Promise<void> {
     return Promise.resolve();
   }

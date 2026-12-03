@@ -47,6 +47,10 @@ from .handoff.validate import REPLY_REQUIRED_ROLES
 from .sessions import backend_fingerprint, find_kiro_session, plan_session
 
 PARK_GRACE_S = env_long("SWARMFORGE_PARK_GRACE_MS", 15000) / 1000
+# The specifier talks to the human, so it is not parked the moment it goes
+# quiet: only after this long idle at its prompt with nothing pending. Its
+# session is resumed when work or the human (Enter in the TUI) wakes it.
+SPECIFIER_IDLE_S = env_long("SWARMFORGE_SPECIFIER_IDLE_MS", 120000) / 1000
 # Right after a launch the pane still shows its shell until the wrapper
 # execs the agent; do not read that as "the agent exited".
 START_GRACE_S = 20
@@ -149,7 +153,7 @@ def next_task(worktree: Path, fallback: str) -> str:
 
 class Scheduler:
     def __init__(self, rows, herdr, launcher, log, clock=time.time, sleep=time.sleep,
-                 kiro_lookup=find_kiro_session):
+                 kiro_lookup=find_kiro_session, wake_dir=None):
         """rows: RoleRow list in config order (index 0 is the specifier).
         herdr: object with pane_statuses() -> {pane_id: status},
                foreground(pane_id) -> (pgid, shell_pid),
@@ -163,6 +167,8 @@ class Scheduler:
         self.clock = clock
         self.sleep = sleep
         self.kiro_lookup = kiro_lookup  # (cwd, since_epoch) -> (session_id | None, reason)
+        # `<wake_dir>/<role>` is a request (from the TUI) to launch a parked role.
+        self.wake_dir = Path(wake_dir) if wake_dir else None
         self._logged = {}       # key -> (signature, time) for rate-limited logs
         self._fg_unknown = {}   # role -> clock() since which the foreground has been continuously unknown
         self._stops_this_tick = 0
@@ -230,8 +236,24 @@ class Scheduler:
                 self._log_limited(("tick-error", row.role), f"{type(e).__name__}:{e}",
                                   "tick-error", row.role, repr(e))
 
+    def _take_wake_request(self, role) -> bool:
+        if self.wake_dir is None:
+            return False
+        request = self.wake_dir / role
+        try:
+            request.unlink()
+            return True
+        except FileNotFoundError:
+            return False
+        except OSError:
+            return False
+
     def _tick_role(self, index, row, st, statuses, now) -> None:
         pending = pending_work(row.worktree_path)
+        if self._take_wake_request(row.role) and st["status"] in ("parked", "failed"):
+            self.log("wake-requested", row.role, f"state={st['status']}")
+            st["fast_exits"] = 0
+            st["status"] = "wanted"
         if st["status"] == "running":
             if self._check_running(index, row, st, pending, statuses, now):
                 return
@@ -264,18 +286,17 @@ class Scheduler:
         if not self._wake_if_mail_is_waiting(index, row, st, idle, statuses, now):
             return False  # woke it too often in vain: it was stopped, relaunch
         self._remind_stale_task(index, row, st, idle, now)
-        parkable = (
-            not pending
-            and idle
-            and (index > 0 or st["sent_since_launch"])
-        )
+        parkable = not pending and idle
+        # The specifier is parked quickly once it handed work on; while it is
+        # only talking to the human, after a longer quiet spell.
+        grace = PARK_GRACE_S if (index > 0 or st["sent_since_launch"]) else SPECIFIER_IDLE_S
         if not parkable:
             st["idle_since"] = None
             return True
         if st["idle_since"] is None:
             st["idle_since"] = now
             return True
-        if now - st["idle_since"] < PARK_GRACE_S:
+        if now - st["idle_since"] < grace:
             return True
         if pending_work(row.worktree_path):
             st["idle_since"] = None  # mail arrived during the grace period

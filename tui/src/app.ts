@@ -75,7 +75,13 @@ export interface TuiIO {
   quit(): void;
   /** Stop every agent, the scheduler and the swarm's herdr session. */
   stopSwarm(): Promise<void>;
+  /** Ask the scheduler to launch a parked (or failed) role, resuming its session. */
+  requestWake(role: string): void;
 }
+
+/** Give up waiting for a woken role this long after asking, and open its
+ * shell instead so the human can resume it by hand. */
+export const WAKE_TIMEOUT_MS = 30_000;
 
 export class App {
   roles: Role[] = [];
@@ -109,6 +115,8 @@ export class App {
   private lastHerdrStatus: Map<string, HerdrStatus> = new Map();
   private herdrAgents: HerdrAgent[] = [];
   private herdrFailures = 0;
+  /** A parked role that Enter asked to wake; its terminal opens once it runs. */
+  waking: { role: string; since: number } | null = null;
   /** role -> when the operator was last alerted that it needs them. */
   private lastAlertAt: Map<string, number> = new Map();
   alerts: Alerts;
@@ -146,6 +154,26 @@ export class App {
     this.updateStarting(lifecycles);
     this.detectHerdrTransitions();
     this.alertWaitingAgents();
+    this.openWokenRole();
+  }
+
+  /** Once the role Enter woke is running (or waking took too long), open it. */
+  private openWokenRole(): void {
+    if (!this.waking || this.view !== "dashboard") return;
+    const index = this.agents.findIndex((a) => a.role === this.waking?.role);
+    const agent = this.agents[index];
+    if (!agent) {
+      this.waking = null;
+      return;
+    }
+    const timedOut = this.now() - this.waking.since >= WAKE_TIMEOUT_MS;
+    if (agent.lifecycle !== "running" && !timedOut) return;
+    if (timedOut && agent.lifecycle !== "running") {
+      this.attachError = `${agent.role} did not start; opening its shell to resume it by hand`;
+    }
+    this.waking = null;
+    this.selection = index;
+    void this.attachSelected(true);
   }
 
   private refreshAgentStates(lifecycles: Record<string, Lifecycle>): void {
@@ -381,16 +409,29 @@ export class App {
     }
   }
 
-  async attachSelected(): Promise<void> {
+  /**
+   * Open the selected role's terminal. A parked or failed role is woken
+   * first (its session resumed by the scheduler) and opened once it runs;
+   * Enter again while it wakes, or `force`, opens its shell right away, where
+   * the human can resume the agent by hand when a launch went wrong.
+   */
+  async attachSelected(force = false): Promise<void> {
     const agent = this.agents[this.selection];
     if (!agent) {
       log.warn({ event: "attach_no_agent", selection: this.selection }, "no agent at selection");
       return;
     }
-    this.attachError = null;
-    // Every role is attachable, whatever its lifecycle: a parked or failed
-    // role's pane is its shell, where the human resumes the agent by hand
-    // when a handoff or a launch went wrong.
+    const asleep = agent.lifecycle === "parked" || agent.lifecycle === "failed";
+    const alreadyWaking = this.waking?.role === agent.role;
+    if (asleep && !force && !alreadyWaking) {
+      this.waking = { role: agent.role, since: this.now() };
+      this.io.requestWake(agent.role);
+      this.io.log("wake_request", { role: agent.role, lifecycle: agent.lifecycle });
+      this.hint = `waking ${agent.role}… its terminal opens when it is up (Enter again: open its shell now)`;
+      return;
+    }
+    if (alreadyWaking) this.waking = null;
+    if (!force) this.attachError = null;
     log.info(
       { event: "attach_start", role: agent.role, workspaceId: agent.workspaceId, paneId: agent.paneId, socket: this.io.socketPath() },
       "attaching",
