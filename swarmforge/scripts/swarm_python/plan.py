@@ -7,7 +7,7 @@ the shared git common dir):
     plan.json            machine state: statuses, dependencies, acceptance
     general.md           overview every feature shares (about 400 lines max)
     decisions.md         record of the questions settled in the interview
-    features/<id>.md     one slice per feature (about 400 lines max)
+    features/NN-<id>.md  one slice per feature, numbered in reading order (about 400 lines max)
 
 The ~400 line figure is a guide for sizing CODE, never a hard limit and never
 a reason to thin out a specification: every size check in this module only
@@ -89,11 +89,11 @@ MIN_ANSWER_ALNUM = 3
 # How a stuck author gets out of a failed interview/section check.
 RECOVERY = (
     "To fix an existing plan: write decisions.md with at least {needed} entries, each `## D<n>: <question>` "
-    "plus a real `Decision: <answer>` line; make sure every features/<id>.md has non-empty "
+    "plus a real `Decision: <answer>` line; make sure every features/NN-<id>.md has non-empty "
     "'## Behavior', '## Edge cases', '## Acceptance examples', '## Out of scope' and '## Files' sections; "
     "then ask the user to run `swarm plan approve` again."
 )
-# Sections every features/<id>.md must contain, non-empty. Size is never
+# Sections every features/NN-<id>.md must contain, non-empty. Size is never
 # checked here: short features must not mean thin specs.
 REQUIRED_FEATURE_SECTIONS = ("Behavior", "Edge cases", "Acceptance examples", "Out of scope", "Files")
 
@@ -202,8 +202,70 @@ def plan_path(plan_dir):
     return Path(plan_dir) / "plan.json"
 
 
+def feature_prefix(position, total):
+    """Reading-order prefix of the position-th feature (1-based): 01, 02...;
+    wider only when a plan has 100 features or more."""
+    return str(position).zfill(max(2, len(str(total))))
+
+
+def expected_feature_name(position, total, feature_id):
+    return f"{feature_prefix(position, total)}-{feature_id}.md"
+
+
 def feature_file(plan_dir, feature_id):
-    return Path(plan_dir) / "features" / f"{feature_id}.md"
+    """The slice of a feature: `features/NN-<id>.md`, numbered in reading
+    order. A plan written before numbering keeps its `features/<id>.md`."""
+    feats = Path(plan_dir) / "features"
+    pattern = re.compile(r"\d+-" + re.escape(feature_id) + r"\.md")
+    try:
+        numbered = sorted(p for p in feats.iterdir() if pattern.fullmatch(p.name))
+    except OSError:
+        numbered = []
+    if numbered:
+        return numbered[0]
+    return feats / f"{feature_id}.md"
+
+
+def order_errors(features):
+    """A feature listed before one of its dependencies is read (and handed
+    over) before what it builds on: the list must follow the dependencies."""
+    errors = []
+    position = {f.get("id"): i for i, f in enumerate(features)
+                if isinstance(f, dict) and isinstance(f.get("id"), str)}
+    for i, f in enumerate(features):
+        if not isinstance(f, dict) or _valid_deps(f) is None:
+            continue
+        later = [d for d in f["depends_on"] if position.get(d, -1) > i]
+        if later:
+            errors.append(
+                f"Feature {f.get('id')} is listed before {', '.join(later)}, which it depends on: "
+                f"list features in the order they are built (dependencies first), "
+                f"or run `swarm-kura plan renumber`.")
+    return errors
+
+
+def dependency_order(features):
+    """The features reordered so each comes after its dependencies, keeping
+    the current order wherever the dependencies allow it (stable). Raises
+    PlanError on a cycle or an unknown dependency."""
+    ids = [f["id"] for f in features]
+    by_id = {f["id"]: f for f in features}
+    placed, out = set(), []
+    while len(out) < len(features):
+        for fid in ids:
+            if fid in placed:
+                continue
+            deps = _valid_deps(by_id[fid]) or []
+            unknown = [d for d in deps if d not in by_id]
+            if unknown:
+                raise PlanError(f"Feature {fid} depends on unknown feature '{unknown[0]}'.")
+            if all(d in placed for d in deps):
+                placed.add(fid)
+                out.append(by_id[fid])
+                break
+        else:
+            raise PlanError("Dependency cycle: the features cannot be ordered.")
+    return out
 
 
 # --- load / save ----------------------------------------------------------
@@ -259,6 +321,73 @@ def save(plan_dir, plan):
             tmp.unlink()
         except OSError:
             pass
+
+
+# --- reading order --------------------------------------------------------------
+
+ORDER_START = "<!-- swarm:reading-order -->"
+ORDER_END = "<!-- /swarm:reading-order -->"
+
+
+def reading_order_block(plan):
+    """The generated "reading order" section of general.md."""
+    features = _features(plan)
+    spanish = str(plan.get("language", "")).lower().startswith("es")
+    heading = "## Orden de lectura" if spanish else "## Reading order"
+    lines = [ORDER_START, heading, ""]
+    for i, f in enumerate(features, 1):
+        deps = ", ".join(f.get("depends_on") or [])
+        after = (f" (después de: {deps})" if spanish else f" (after: {deps})") if deps else ""
+        lines.append(f"{i}. `{expected_feature_name(i, len(features), f['id'])}`: "
+                     f"{f.get('title', f['id'])}{after}")
+    lines.append(ORDER_END)
+    return "\n".join(lines)
+
+
+def write_reading_order(plan_dir, plan):
+    """Replace (or append) the generated block in general.md."""
+    general = Path(plan_dir) / (plan.get("general_file") or "general.md")
+    if not general.is_file():
+        return False
+    text = general.read_text(encoding="utf-8")
+    block = reading_order_block(plan)
+    start, end = text.find(ORDER_START), text.find(ORDER_END)
+    if start != -1 and end > start:
+        text = text[:start] + block + text[end + len(ORDER_END):]
+    else:
+        text = text.rstrip() + "\n\n" + block + "\n"
+    general.write_text(text, encoding="utf-8")
+    return True
+
+
+def renumber(plan_dir):
+    """Put the features in dependency order and name each slice
+    `NN-<id>.md` after its place. Returns [(old name, new name)] of the
+    files renamed. The content changes, so an approved plan needs a new
+    approval afterwards."""
+    with plan_lock(plan_dir):
+        plan = load(plan_dir)
+        features = _features(plan)
+        ordered = dependency_order(features)
+        plan["features"] = ordered
+        total = len(ordered)
+        moves = []
+        for i, f in enumerate(ordered, 1):
+            src = feature_file(plan_dir, f["id"])
+            dst = src.with_name(expected_feature_name(i, total, f["id"]))
+            if src.is_file() and src.name != dst.name:
+                moves.append((src, dst))
+        # Two steps, so a file never lands on a name another one still holds.
+        staged = []
+        for src, dst in moves:
+            tmp = src.with_name(f".renumber-{uuid.uuid4().hex[:8]}-{dst.name}")
+            src.rename(tmp)
+            staged.append((src, tmp, dst))
+        for _src, tmp, dst in staged:
+            tmp.rename(dst)
+        save(plan_dir, plan)
+        write_reading_order(plan_dir, plan)
+        return [(src.name, dst.name) for src, _tmp, dst in staged]
 
 
 # --- locking ----------------------------------------------------------------
@@ -459,9 +588,15 @@ def validate(plan, plan_dir, interview=True):
             )
         if isinstance(fid, str) and ID_RE.fullmatch(fid):
             md = feature_file(plan_dir, fid)
+            expected = expected_feature_name(index + 1, len(features), fid)
             if not md.is_file():
-                errors.append(f"Feature {label} is missing its file {md}.")
+                errors.append(
+                    f"Feature {label} is missing its file {Path(plan_dir) / 'features' / expected}.")
             else:
+                if interview and md.name != expected:
+                    errors.append(
+                        f"Feature file {md.name} must be named {expected} (its place in the "
+                        f"reading order): rename it, or run `swarm-kura plan renumber`.")
                 if interview:
                     errors.extend(feature_section_errors(md, min_decisions(plan)))
                 if _line_count(md) > MD_LINES_WARN:
@@ -480,6 +615,8 @@ def validate(plan, plan_dir, interview=True):
     cycle = _find_cycle([f for f in features if isinstance(f, dict)])
     if cycle:
         errors.append("Dependency cycle: " + " -> ".join(cycle) + ".")
+    elif interview:
+        errors.extend(order_errors(features))
 
     general = plan.get("general_file")
     if isinstance(general, str) and general:
@@ -1532,7 +1669,7 @@ def check_specifier_to_coder(plan_dir, task):
     if not exists(plan_dir):
         return [
             f"No feature plan found at {plan_path(plan_dir)}. Create the plan "
-            "(plan.json, general.md, decisions.md, features/<id>.md), run `swarm plan validate`, "
+            "(plan.json, general.md, decisions.md, features/NN-<id>.md), run `swarm plan validate`, "
             "and ask the user to run `swarm plan approve` before handing work to the coder."
         ]
     try:
