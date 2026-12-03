@@ -103,6 +103,7 @@ export type Key =
   | "esc"
   | "tab"
   | "ctrl+k"
+  | "h"
   | "?";
 
 export interface TerminalSize {

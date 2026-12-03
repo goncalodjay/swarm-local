@@ -113,6 +113,13 @@ def pane_foreground(session, pane_id):
         return None, None
 
 
+def pane_read(session, pane_id, lines=200):
+    """The pane's recent output as plain text ('' when herdr cannot say)."""
+    result = _run(session, "pane", "read", pane_id, "--source", "recent-unwrapped",
+                  "--lines", str(lines), "--format", "text")
+    return result.stdout if result.returncode == 0 else ""
+
+
 def pane_send_keys(session, pane_id, *keys):
     _run(session, "pane", "send-keys", pane_id, *keys)
 

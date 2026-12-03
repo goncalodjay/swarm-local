@@ -5,6 +5,7 @@ import { isDisabledMenuItem, menuItems, moveMenuFocus } from "./menu.ts";
 import { agentState, isAnimatedMarker } from "./status.ts";
 import { child } from "./logger.ts";
 import { findAgentForRole } from "./herdr.ts";
+import { historyViewLines, type HistoryEntry } from "./history.ts";
 import { notifyBlocked, notifyFinished } from "./sound.ts";
 import { alertNeedsHuman } from "./notifications.ts";
 
@@ -77,6 +78,10 @@ export interface TuiIO {
   stopSwarm(): Promise<void>;
   /** Ask the scheduler to launch a parked (or failed) role, resuming its session. */
   requestWake(role: string): void;
+  /** Every delivered handoff with its summary, oldest first. */
+  readHistory(): HistoryEntry[];
+  /** The role's screen when it last finished a turn, or null. */
+  readLastAnswer(role: string): string | null;
 }
 
 /** Give up waiting for a woken role this long after asking, and open its
@@ -117,6 +122,10 @@ export class App {
   private herdrFailures = 0;
   /** A parked role that Enter asked to wake; its terminal opens once it runs. */
   waking: { role: string; since: number } | null = null;
+  history: HistoryEntry[] = [];
+  lastAnswers: Record<string, string | null> = {};
+  /** The full history of one role, opened with `h`; null when closed. */
+  historyView: { role: string; scroll: number } | null = null;
   /** role -> when the operator was last alerted that it needs them. */
   private lastAlertAt: Map<string, number> = new Map();
   alerts: Alerts;
@@ -155,6 +164,52 @@ export class App {
     this.detectHerdrTransitions();
     this.alertWaitingAgents();
     this.openWokenRole();
+    this.refreshHistory();
+  }
+
+  private refreshHistory(): void {
+    try {
+      this.history = this.io.readHistory();
+      const answers: Record<string, string | null> = {};
+      for (const role of this.roles) answers[role.role] = this.io.readLastAnswer(role.role);
+      this.lastAnswers = answers;
+    } catch (err) {
+      log.warn({ event: "history_refresh_failed", err }, "history refresh failed");
+    }
+  }
+
+  /** Lines of the open history view (empty when closed). */
+  historyLines(): string[] {
+    if (!this.historyView) return [];
+    const role = this.historyView.role;
+    return historyViewLines(role, this.history, this.lastAnswers[role] ?? null);
+  }
+
+  private scrollHistory(key: Key): void {
+    const view = this.historyView;
+    if (!view) return;
+    const page = Math.max(1, this.io.terminalSize().rows - 8);
+    const max = Math.max(0, this.historyLines().length - page);
+    switch (key) {
+      case "down":
+      case "j":
+        view.scroll = Math.min(max, view.scroll + 1);
+        break;
+      case "up":
+      case "k":
+        view.scroll = Math.max(0, view.scroll - 1);
+        break;
+      case "end":
+      case "G":
+        view.scroll = max;
+        break;
+      case "home":
+      case "g":
+        view.scroll = 0;
+        break;
+      default:
+        break;
+    }
   }
 
   /** Once the role Enter woke is running (or waking took too long), open it. */
@@ -331,6 +386,11 @@ export class App {
       if (key === "quit" || key === "esc" || key === "?") this.helpOpen = false;
       return;
     }
+    if (this.historyView && this.mode !== "prefix") {
+      if (key === "quit" || key === "esc" || key === "h") this.historyView = null;
+      else this.scrollHistory(key);
+      return;
+    }
     if (this.mode === "prefix") {
       this.mode = "normal";
       switch (key) {
@@ -378,6 +438,14 @@ export class App {
       case "esc":
         this.attachError = null;
         break;
+      case "h": {
+        const agent = this.agents[this.selection];
+        if (agent) {
+          this.refreshHistory();
+          this.historyView = { role: agent.role, scroll: 0 };
+        }
+        break;
+      }
       default:
         break;
     }

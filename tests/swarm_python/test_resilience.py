@@ -596,6 +596,7 @@ class StaleHandoffTests(BaseRepoCase):
         draft = self.root / "draft.txt"
         if type_ == "git_handoff":
             text = f"type: git_handoff\nto: {to}\npriority: 50\ntask: {task}\ncommit: {commit or self.head()}\n"
+            text += "\n## Cambios\n- src/a.ts: cambio de prueba.\n"
         else:
             text = f"type: note\nto: {to}\npriority: 50\nmessage: hello\n"
         draft.write_text(text, encoding="utf-8")

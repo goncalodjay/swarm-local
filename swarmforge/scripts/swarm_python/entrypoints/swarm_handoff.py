@@ -7,6 +7,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent.parent))
 import os
 import subprocess
 
+from swarm_python import history
 from swarm_python import plan as planlib
 from swarm_python import worktree_ops
 from swarm_python.handoff.format import parse_draft
@@ -33,8 +34,11 @@ to: <role>[,<role>...]
 priority: NN
 message: <one line, max 80 chars>
 
-Optionally, after a blank line, add free-form text: defects, context,
-review notes. It is appended to the generated payload verbatim.
+After a blank line, add the summary for the human. A git_handoff (except the
+specifier's feature dispatch) MUST have a '## Cambios' / '## Changes' section
+(a failing review may use '## Defectos' / '## Defects') with at least one
+'- ' item, ideally followed by '## Decisiones' and '## Pendientes'. It is
+appended to the generated payload verbatim and kept in the swarm's history.
 """
 
 
@@ -345,6 +349,9 @@ def main():
     parsed = parse_draft(draft)
     validation = validate(parsed["headers"], parsed["ordered"], sender)
     all_errors = list(parsed["errors"]) + list(validation["errors"])
+
+    if not all_errors and parsed["headers"].get("type") == "git_handoff" and sender != "specifier":
+        all_errors += history.summary_errors(parsed["body"])
 
     if all_errors:
         error_report(draft, all_errors)

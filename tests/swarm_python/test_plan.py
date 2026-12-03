@@ -82,6 +82,9 @@ def write_plan(plan_dir, plan, with_files=True, general_lines=5):
         planlib.record_approval(plan_dir)
 
 
+SUMMARY = "\n## Cambios\n- src/a.ts: cambio de prueba.\n"
+
+
 class PlanTestCase(unittest.TestCase):
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
@@ -576,7 +579,8 @@ class LifecycleTests(PlanTestCase):
         write_plan(self.dir, make_plan())
         self.draft = self.root / "draft.txt"
 
-    def send(self, role, to, task="a", verdict=None, commit=None, type_="git_handoff", message=None):
+    def send(self, role, to, task="a", verdict=None, commit=None, type_="git_handoff", message=None,
+             summary=SUMMARY):
         lines = [f"type: {type_}", f"to: {to}", "priority: 50"]
         if type_ == "git_handoff":
             lines += [f"task: {task}", f"commit: {commit or self.head}"]
@@ -584,7 +588,8 @@ class LifecycleTests(PlanTestCase):
             lines.append(f"message: {message or 'hello'}")
         if verdict:
             lines.append(f"verdict: {verdict}")
-        self.draft.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        summary = summary if type_ == "git_handoff" else ""
+        self.draft.write_text("\n".join(lines) + "\n" + summary, encoding="utf-8")
         env = {"SWARMFORGE_ROLE": role, "SWARMFORGE_PLAN_DIR": str(self.dir)}
         cwd = os.getcwd()
         out, err = io.StringIO(), io.StringIO()
@@ -628,6 +633,12 @@ class LifecycleTests(PlanTestCase):
         code, _, err = self.send("reviewer", "architect", verdict="maybe")
         self.assertEqual(code, 2)
         self.assertIn("must be pass or fail", err)
+
+    def test_a_handoff_without_a_summary_for_the_human_is_refused(self, *_):
+        code, _out, err = self.send("coder", "reviewer", summary="\nlisto\n")
+        self.assertEqual(code, 2)
+        self.assertIn("## Cambios", err)
+        self.assertEqual(self.outbox(), [])
 
     def test_verdict_pass_goes_only_to_the_architect(self, _a, _b):
         self.force("review")

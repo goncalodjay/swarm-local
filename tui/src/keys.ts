@@ -73,6 +73,8 @@ export function keyFromParsed(event: ParsedKeyEvent): Key | null {
       return "j";
     case "k":
       return "k";
+    case "h":
+      return "h";
     case "g":
       return shift ? "G" : "g";
     case "G":

@@ -190,3 +190,17 @@ test("a long socket path never eats the header separators", async () => {
   assert.ok(header.includes(" · poll 1s"), `separator lost: ${header}`);
   assert.ok(header.includes(" · herdr:"), `separator lost: ${header}`);
 });
+
+test("the detail panel shows recent messages and h opens the history in place of the panels", async () => {
+  const m = model("dashboard", agentsForRoles(1, "login"), 1);
+  m.recent = [{ text: "Recent messages (h: full history):", tone: "default" }, { text: "  12-03 10:30  coder → reviewer  login", tone: "default" }];
+  let frame = await frameOf(m);
+  assert.ok(frame.includes("Recent messages (h: full history):"));
+  assert.ok(frame.includes("coder → reviewer  login"));
+  m.historyView = { role: "coder", scroll: 1, lines: ["Last answer from coder:", "", "  terminé", "", "Messages (1), newest first:"] };
+  frame = await frameOf(m);
+  assert.ok(frame.includes("History — coder"));
+  assert.ok(frame.includes("terminé"));
+  assert.ok(!frame.includes("Last answer from coder:"), "scrolled past the first line");
+  assert.ok(!frame.includes("Detail — coder"));
+});

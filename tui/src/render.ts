@@ -9,6 +9,7 @@
  */
 
 import { REQUIRED_SIZE, type App } from "./app.ts";
+import { entriesFor, entryGist, entryHeading, lastLines, type HistoryEntry } from "./history.ts";
 import { isDisabledMenuItem, MENU_DASHBOARD, menuItems } from "./menu.ts";
 import { lifecycleLabel } from "./status.ts";
 import type { AgentState, FocusTarget, HandoffInfo, Mode, Role, Status, TerminalSize } from "./types.ts";
@@ -37,6 +38,10 @@ export interface FrameModel {
   spinnerFrame: number;
   /** Footer note on how to come back from an attached terminal ("" = none). */
   detachHint: string;
+  /** Recent messages and last answer of the selected role, for the detail panel. */
+  recent: DetailLine[];
+  /** The open full-history view (`h`), or null. */
+  historyView: { role: string; lines: string[]; scroll: number } | null;
 }
 
 export function frameModel(app: App): FrameModel {
@@ -63,7 +68,39 @@ export function frameModel(app: App): FrameModel {
     herdrTotal: app.roles.length,
     spinnerFrame: app.spinnerFrame,
     detachHint: app.detachHint,
+    recent: recentLines(app.agents[app.selection]?.role ?? null, app.history, app.lastAnswers),
+    historyView: app.historyView
+      ? { role: app.historyView.role, lines: app.historyLines(), scroll: app.historyView.scroll }
+      : null,
   };
+}
+
+const RECENT_MESSAGES = 3;
+const RECENT_ANSWER_LINES = 6;
+
+/** The selected role's last messages (with the gist of each) and the tail of its last answer. */
+export function recentLines(
+  role: string | null,
+  history: HistoryEntry[],
+  lastAnswers: Record<string, string | null>,
+): DetailLine[] {
+  if (!role) return [];
+  const lines: DetailLine[] = [];
+  const mine = entriesFor(history, role).slice(-RECENT_MESSAGES).reverse();
+  if (mine.length > 0) {
+    lines.push({ text: "Recent messages (h: full history):", tone: "default" });
+    for (const e of mine) {
+      lines.push({ text: `  ${entryHeading(e)}`, tone: "default" });
+      const gist = entryGist(e);
+      if (gist) lines.push({ text: `    ${gist}`, tone: "muted" });
+    }
+  }
+  const answer = lastLines(lastAnswers[role] ?? null, RECENT_ANSWER_LINES);
+  if (answer.length > 0) {
+    lines.push({ text: mine.length > 0 ? "Last answer:" : "Last answer (h: full history):", tone: "default" });
+    for (const line of answer) lines.push({ text: `  ${line}`, tone: "muted" });
+  }
+  return lines;
 }
 
 function frameView(app: App): FrameModel["view"] {
@@ -319,7 +356,7 @@ export function renderFooter(mode: Mode, hint: string | null, helpOpen: boolean,
   if (helpOpen) return "q / Esc close help";
   if (mode === "prefix") return "Tab cycle focus · ? help · q quit · Esc cancel";
   const enter = detach === "" ? "Enter open terminal" : `Enter open terminal (${detach})`;
-  return `↑/↓ select · ${enter} · Ctrl+k menu · q quit`;
+  return `↑/↓ select · ${enter} · h history · Ctrl+k menu · q quit`;
 }
 
 export function renderError(errorMessage: string): string[] {
@@ -339,6 +376,7 @@ export function renderTooSmall(current: TerminalSize, required: TerminalSize): s
 export const HELP_ROWS: ReadonlyArray<readonly [string, string]> = [
   ["Motion", "↑/↓ · j/k   select"],
   ["Jump", "Home/End · g/G"],
+  ["h", "history of the selected agent"],
   ["Menu", "←/→ · Enter  select"],
   ["Ctrl+k", "Tab   cycle focus"],
   ["Ctrl+k", "?     help"],

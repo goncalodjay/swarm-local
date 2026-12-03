@@ -233,6 +233,37 @@ class SchedulerTest(unittest.TestCase):
             self.clock.now += 60
         self.assertEqual(self.state["specifier"]["status"], "running")
 
+    def test_the_last_screen_is_saved_when_a_role_finishes_its_turn(self):
+        last = Path(self.tmp.name) / "last"
+        self.s.last_dir = last
+        screens = {"w1:p1": "\n● Listo: el plan tiene 3 features.\n\n╭────╮\n│ >  │\n╰────╯\n\n"}
+        self.herdr.read = lambda pane: screens[pane]
+        self.s.tick(self.state)
+        self.assertFalse(last.exists())  # still working
+        self.clock.now += 30
+        self.idle("specifier")
+        self.s.tick(self.state)
+        self.assertEqual((last / "specifier.txt").read_text(), "● Listo: el plan tiene 3 features.\n")
+
+    def test_a_failing_screen_read_never_breaks_the_tick(self):
+        self.s.last_dir = Path(self.tmp.name) / "last"
+
+        def boom(pane):
+            raise RuntimeError("herdr down")
+        self.herdr.read = boom
+        self.s.tick(self.state)
+        self.clock.now += 30
+        self.idle("specifier")
+        self.s.tick(self.state)
+        self.assertEqual(self.state["specifier"]["status"], "running")
+        self.assertTrue(any(p[0] == "last-screen-error" for p in self.logs))
+
+    def test_last_answer_keeps_the_tail_and_drops_prompt_borders(self):
+        screen = "\n".join(f"line {i}" for i in range(300)) + "\n─────\n❯ \n\n"
+        text = sched.last_answer(screen)
+        self.assertEqual(text.splitlines()[-1], "line 299")
+        self.assertEqual(len(text.splitlines()), sched.LAST_ANSWER_LINES)
+
     def test_a_wake_request_launches_a_parked_role_once(self):
         wake = Path(self.tmp.name) / "wake"
         wake.mkdir()
@@ -1248,6 +1279,30 @@ class DeliveryTest(unittest.TestCase):
                 handoffd.notify = original
             copied = root / "reviewer" / ".swarmforge" / "acceptance" / "features" / "login.feature"
             self.assertEqual(copied.read_text(encoding="utf-8"), "Feature: login\n")
+
+    def test_every_delivery_is_recorded_and_a_broken_record_never_blocks_it(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            roles = {n: {"worktree-path": str(root / n), "pane-id": f"{n}:p1"} for n in ("coder", "reviewer")}
+            outbox = root / "coder" / ".swarmforge" / "handoffs" / "outbox"
+            outbox.mkdir(parents=True)
+            recorded = []
+
+            def broken(*args):
+                recorded.append(args)
+                raise OSError("disk full")
+            original = handoffd.notify
+            handoffd.notify = lambda session, pane: None
+            try:
+                msg = outbox / "m.handoff"
+                msg.write_text("to: reviewer\ntype: git_handoff\ntask: login\n\n## Cambios\n- a\n", encoding="utf-8")
+                handoffd.deliver(roles, "s", "coder", msg, root / "log", root / "daemon", record=broken)
+            finally:
+                handoffd.notify = original
+            self.assertEqual(recorded[0][0], "coder")
+            self.assertEqual(recorded[0][2], ["reviewer"])
+            self.assertIn("## Cambios", recorded[0][3])
+            self.assertTrue((root / "reviewer/.swarmforge/handoffs/inbox/new/m.handoff").exists())
 
 if __name__ == "__main__":
     unittest.main()
