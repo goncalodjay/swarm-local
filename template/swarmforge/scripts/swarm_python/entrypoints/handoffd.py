@@ -12,6 +12,7 @@ import traceback
 from dataclasses import replace
 
 from swarm_python import agent_state
+from swarm_python.acceptance_sync import sync_acceptance
 from swarm_python.config import parse_config
 from swarm_python.handoff.timefmt import now_iso
 from swarm_python.herdr_ops import pane_run
@@ -179,10 +180,18 @@ def deliver(roles, herdr_session, sender_role, path, log_file, daemon_dir,
         fail_(path, "missing to header", log_file, daemon_dir)
         return
     recipients = [r for r in to_str.split(",") if r]
+    sender_info = roles.get(sender_role)
     for recipient in recipients:
         role_info = roles.get(recipient)
         if role_info is None:
             raise RuntimeError(f"unknown recipient {recipient}")
+        # The local acceptance suite travels with the work, before the mail
+        # lands, so the recipient never reads a handoff without it.
+        if sender_info:
+            try:
+                sync_acceptance(sender_info["worktree-path"], role_info["worktree-path"])
+            except OSError as e:
+                log(log_file, daemon_dir, "acceptance-sync-error", recipient, repr(e))
         target = target_path(role_info, filename)
         target.parent.mkdir(parents=True, exist_ok=True)
         if not target.exists():
@@ -196,7 +205,6 @@ def deliver(roles, herdr_session, sender_role, path, log_file, daemon_dir,
         if is_running(recipient):
             notify(herdr_session, role_info["pane-id"])
     on_sent(sender_role, headers.get("task", ""))
-    sender_info = roles.get(sender_role)
     if sender_info:
         sent_dir = (
             Path(sender_info["worktree-path"])

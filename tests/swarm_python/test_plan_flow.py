@@ -235,6 +235,23 @@ class PublishTests(FlowCase):
         self.assertEqual(pushes, [["push", "origin", f"{self.final}:refs/heads/swarm/mod/a"]])
         self.assertFalse(any("--force" in c or "-f" in c for c in pushes))
 
+    def test_a_commit_with_swarm_files_is_never_pushed(self):
+        arch = Path(self.roles["architect"]["worktree-path"])
+        (arch / "features").mkdir()
+        (arch / "features" / "a.feature").write_text("Feature: a\n", encoding="utf-8")
+        git(arch, "add", "-f", "features/a.feature")
+        git(arch, "commit", "-q", "-m", "leak the gherkin")
+        self.final = git(arch, "rev-parse", "HEAD")
+        self.deliver_completion()
+        self.assertNotIn("pr_url", self.feat("a"))
+        self.assertEqual(self.gh.calls, [])
+        self.assertNotEqual(
+            subprocess.run(["git", "-C", str(self.origin), "rev-parse", "--verify", "--quiet",
+                            "refs/heads/swarm/mod/a"], capture_output=True).returncode, 0)
+        (note,) = self.outbox("architect")
+        text = note.read_text(encoding="utf-8")
+        self.assertIn("swarm files, which are never published: features/a.feature", text)
+
     def test_branch_names_are_sanitized(self):
         self.assertEqual(plan_flow.branch_name({"id": "my plan/../x"}, "a"), "swarm/my-plan-.-x/a")
         self.assertEqual(plan_flow.branch_name({"id": "x.lock"}, "a"), "swarm/x-lock/a")
@@ -483,7 +500,10 @@ class SyncAndDispatchTests(FlowCase):
         self.gh.oid = self.final
         self.gh.set_view()
         self.add_swarm_copies()
-        self.merge()
+        # The subject here is the post-merge sync, not the publish guard
+        # (which refuses a commit that adds swarmforge/): let it through.
+        with mock.patch.object(plan_flow.git_guard, "swarm_paths_in", return_value=[]):
+            self.merge()
         with mock.patch.object(plan_flow, "DEFER_NOTE_AFTER", 1):
             self.flow.poll_merges(self.roles, force=True)
         self.assertEqual(self.feat("b")["status"], "pending")

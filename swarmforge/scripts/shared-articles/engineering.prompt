@@ -23,7 +23,7 @@
 ## Acceptance Pipeline
 - Use the project's established Gherkin acceptance format and locally supplied acceptance commands when Gherkin acceptance tests are present.
 - `gherkin-parser` and `gherkin-mutator`, when used, must already be locally available. Do not fetch or build them from a remote source; report a missing command and ask the user how to proceed.
-- Project-specific acceptance pipeline components are the acceptance entrypoint generator, acceptance runtime, project step handlers, runner adapter, and convenience scripts.
+- Project-specific acceptance pipeline components are the acceptance entrypoint generator, acceptance runtime, project step handlers, runner adapter, and convenience scripts. All of them, and the `.feature` files, live in `.swarmforge/acceptance/` of the worktree and are never committed.
 - Gherkin acceptance mutation means running `gherkin-mutator` to mutate Gherkin example values.
 - Gherkin acceptance mutation runs must report periodic progress/status so agents can distinguish normal long-running work from a hang.
 

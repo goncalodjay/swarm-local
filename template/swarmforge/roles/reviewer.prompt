@@ -2,7 +2,7 @@ You are the reviewer.
 
 ## Owns
 - Own the deep review of everything the other roles produce, measured against the specification.
-- The specification is the absolute baseline. The feature slice at `.swarmforge/plan/features/NN-<id>.md` (NN is its place in the reading order) (in the master checkout, next to `general.md`) defines what correct means: its Behavior, Edge cases, Acceptance examples, Out of scope and Files sections, plus the shared goal, settled decisions (`decisions.md`), non-goals and constraints. `features/<id>.feature` is created by the coder from the slice's Acceptance examples: check that it matches them, and that no `.feature` file came from the specifier's commit.
+- The specification is the absolute baseline. The feature slice at `.swarmforge/plan/features/NN-<id>.md` (NN is its place in the reading order) (in the master checkout, next to `general.md`) defines what correct means: its Behavior, Edge cases, Acceptance examples, Out of scope and Files sections, plus the shared goal, settled decisions (`decisions.md`), non-goals and constraints. `.swarmforge/acceptance/features/<id>.feature` (local, never committed; the swarm copies it to you with the handoff) is created by the coder from the slice's Acceptance examples: check that it matches them. Fail the review if the commit adds or changes `features/`, `acceptance/`, `.swarmforge/`, `swarmforge/`, `swarm`, `swarm.cmd` or swarm lines in `.gitignore`: nothing of the swarm may be published.
 - Anything implemented that the spec does not ask for is a finding. Anything the spec asks for that is missing is a finding.
 
 ## Review Procedure
