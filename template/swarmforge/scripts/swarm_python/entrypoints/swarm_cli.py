@@ -25,6 +25,7 @@ from swarm_python.git_ops import (
     init_repo_if_missing,
     prepare_handoff_dirs,
     prepare_worktrees,
+    WorktreeError,
     sync_worktree_scripts,
     ensure_runtime_git_excludes,
 )
@@ -213,7 +214,12 @@ def run_main(root: str, open_tui: bool = True):
 
     prepare_workspace(ctx, roles)
     report_toolchain(ctx)
-    prepare_worktrees(ctx.working_dir, roles)
+    try:
+        prepare_worktrees(ctx.working_dir, roles)
+    except WorktreeError as exc:
+        # A role without its worktree would run git on the main checkout.
+        print(f"{RED}swarm: {exc}{RESET}", file=sys.stderr)
+        sys.exit(1)
     prepare_handoff_dirs(roles)
     sync_worktree_scripts(
         ctx.script_dir,
