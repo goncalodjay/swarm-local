@@ -16,6 +16,10 @@ PROMPT_POINTER = (
 )
 
 
+# Project-specific architecture rules (optional), in the project's swarmforge/.
+LOCAL_ARCHITECTURE_FILE = "architecture.local.md"
+
+
 def is_cmd_shim(path: str) -> bool:
     """True for Windows batch shims, which cmd.exe executes with its 8191-char
     command-line limit (unlike native executables)."""
@@ -174,6 +178,13 @@ def _write_agent_instruction(role: str, role_worktree: Path, prompt_file: Path):
     if shared_dir.is_dir():
         for path in sorted(shared_dir.glob("*.prompt")):
             sections.append(path.read_text(encoding="utf-8"))
+
+    # The project's own architecture rules, kept out of git with the rest of
+    # swarmforge/; they come after the shared article so they win over it.
+    local_architecture = swarmforge_dir / LOCAL_ARCHITECTURE_FILE
+    if local_architecture.is_file():
+        sections.append("# Project Architecture: Local Rules\n\n"
+                        + local_architecture.read_text(encoding="utf-8"))
 
     role_file = swarmforge_dir / "roles" / f"{role}.prompt"
     if role_file.exists():
