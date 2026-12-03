@@ -1,7 +1,7 @@
 import shutil
 from pathlib import Path
 
-from .proc import sh, sh_out
+from .proc import sh, sh_ok, sh_out
 
 # Paths the swarm puts in the project: the runtime state, the worktrees and
 # the copy of the scripts that every role worktree carries. They are excluded
@@ -63,27 +63,65 @@ def init_repo_if_missing(working_dir: Path):
     sh(["git", "-C", str(working_dir), "commit", "-m", "Initial swarmforge repository"])
 
 
+class WorktreeError(RuntimeError):
+    pass
+
+
+def _restore_aside(aside: Path, target: Path):
+    """Put back what sat in a role folder before its worktree existed (its
+    handoff inbox, its copy of the scripts). A checked-out file wins over a
+    leftover one; a leftover that cannot go back stays in `aside`."""
+    for entry in list(aside.iterdir()):
+        dest = target / entry.name
+        if not dest.exists():
+            entry.rename(dest)
+        elif entry.is_dir() and dest.is_dir():
+            shutil.copytree(entry, dest, dirs_exist_ok=True)
+            shutil.rmtree(entry)
+    try:
+        aside.rmdir()
+    except OSError:
+        pass
+
+
 def prepare_worktrees(working_dir: Path, roles):
+    # A registered worktree whose folder vanished blocks re-adding it.
+    sh(["git", "-C", str(working_dir), "worktree", "prune"])
     for r in roles:
         if r.worktree_name in ("none", "master"):
             continue
-        if (r.worktree_path / ".git").exists():
+        path = Path(r.worktree_path)
+        if (path / ".git").exists():
             continue
         branch = f"swarmforge-{r.worktree_name}"
-        sh(
-            [
-                "git",
-                "-C",
-                str(working_dir),
-                "worktree",
-                "add",
-                "--force",
-                "-B",
-                branch,
-                str(r.worktree_path),
-                "HEAD",
-            ]
+        # git refuses a folder that is not empty ("already exists"), and the
+        # swarm writes the role's inbox and scripts there, so a folder left
+        # without its worktree would never get one back: move it aside first.
+        aside = None
+        if path.is_dir() and any(path.iterdir()):
+            aside = path.with_name(f".{path.name}.pre-worktree")
+            if aside.exists():
+                shutil.rmtree(aside)
+            path.rename(aside)
+        # An existing branch may hold the role's commits: check it out as it
+        # is instead of resetting it to HEAD.
+        exists = sh_ok(
+            ["git", "-C", str(working_dir), "rev-parse", "--verify", "--quiet", f"refs/heads/{branch}"]
         )
+        if exists:
+            args = ["--force", str(path), branch]
+        else:
+            args = ["--force", "-b", branch, str(path), "HEAD"]
+        result = sh(["git", "-C", str(working_dir), "worktree", "add", *args])
+        if result.returncode != 0:
+            if aside is not None and not path.exists():
+                aside.rename(path)
+            raise WorktreeError(
+                f"could not create the {r.role} worktree at {path}: "
+                f"{(result.stderr or result.stdout).strip()}"
+            )
+        if aside is not None:
+            _restore_aside(aside, path)
 
 
 def prepare_handoff_dirs(roles):

@@ -1,5 +1,7 @@
+import json
 import os
 import re
+import shlex
 import shutil
 from pathlib import Path
 
@@ -69,6 +71,41 @@ def write_posix_helper_wrappers(bin_dir: Path, script_dir: Path, run_with_bash: 
                 f'{shell_quote(str(script_dir / (name + ".sh")))} "$@"\n'
             )
         _write_wrapper(wrapper, body)
+
+
+# opencode's interactive TUI (2.x) dropped `--model` and `--agent`: only
+# `opencode run` still takes them, and the TUI exits on "Unrecognized flag".
+# Both still work as config, and OPENCODE_CONFIG_CONTENT is inline config that
+# every opencode version reads, so they travel there instead of as flags.
+_OPENCODE_CONFIG_FLAGS = {"--model": "model", "-m": "model", "--agent": "default_agent"}
+
+
+def _opencode_args(row: RoleRow) -> tuple[str, str]:
+    """Split a role's extra args into (env prefix, remaining TUI flags)."""
+    if not row.extra_args:
+        return "", ""
+    tokens = shlex.split(row.extra_args)
+    config: dict[str, str] = {}
+    rest: list[str] = []
+    i = 0
+    while i < len(tokens):
+        tok = tokens[i]
+        name, eq, value = tok.partition("=")
+        key = _OPENCODE_CONFIG_FLAGS.get(name)
+        if key and eq:
+            config[key] = value
+        elif key and i + 1 < len(tokens):
+            config[key] = tokens[i + 1]
+            i += 1
+        else:
+            rest.append(tok)
+        i += 1
+    env = (
+        f"OPENCODE_CONFIG_CONTENT={shell_quote(json.dumps(config, separators=(',', ':')))} "
+        if config else ""
+    )
+    flags = "".join(f"{shell_quote(t)} " for t in rest)
+    return env, flags
 
 
 def _grok_wants_auto_approve(row: RoleRow) -> bool:
@@ -237,8 +274,9 @@ def build_launch_command(ctx, index: int, row: RoleRow, session: SessionPlan | N
             f'--verbatim {inline_prompt}'
         )
     elif agent == "opencode":
+        config_env, flags = _opencode_args(row)
         agent_cmd = (
-            f"{agent_bin} {_extra_args_prefix(row)}"
+            f"{config_env}{agent_bin} {flags}"
             f'--prompt {inline_prompt}'
         )
     elif agent == "hermes":

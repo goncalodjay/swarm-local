@@ -935,6 +935,34 @@ class LaunchCommandTest(unittest.TestCase):
             self.assertIn(prompt_file, cmd.split("--prompt", 1)[1], shim)
             self.assertIn("if [ ! -s ", cmd, shim)
 
+    def test_opencode_model_and_agent_travel_as_inline_config(self):
+        # opencode 2.x's TUI rejects --model/--agent ("Unrecognized flag").
+        row = RoleRow(role="coder", agent="opencode", session="swarmforge-coder", display_name="Coder",
+                      worktree_name="master", worktree_path=self.root, receive_mode="task",
+                      extra_args="--model opencode-go/minimax-m3 --agent build --auto",
+                      workspace_id="w2", pane_id="w2:p1")
+        with mock.patch("swarm_python.launch.shutil.which", return_value="/usr/bin/opencode"):
+            cmd = build_launch_command(self.ctx, 1, row, SessionPlan("u-1", resume=False))
+        self.assertIn(
+            "OPENCODE_CONFIG_CONTENT='{\"model\":\"opencode-go/minimax-m3\",\"default_agent\":\"build\"}' "
+            "/usr/bin/opencode --auto --prompt", cmd)
+        self.assertNotIn("--model", cmd)
+        self.assertNotIn("--agent", cmd)
+
+    def test_opencode_without_model_sets_no_inline_config(self):
+        row = RoleRow(role="coder", agent="opencode", session="swarmforge-coder", display_name="Coder",
+                      worktree_name="master", worktree_path=self.root, receive_mode="task",
+                      extra_args="-m=openai/gpt-5 --auto", workspace_id="w2", pane_id="w2:p1")
+        with mock.patch("swarm_python.launch.shutil.which", return_value="/usr/bin/opencode"):
+            cmd = build_launch_command(self.ctx, 1, row, SessionPlan("u-1", resume=False))
+        self.assertIn('OPENCODE_CONFIG_CONTENT=\'{"model":"openai/gpt-5"}\'', cmd)
+        bare = RoleRow(role="coder", agent="opencode", session="swarmforge-coder", display_name="Coder",
+                       worktree_name="master", worktree_path=self.root, receive_mode="task",
+                       extra_args="", workspace_id="w2", pane_id="w2:p1")
+        with mock.patch("swarm_python.launch.shutil.which", return_value="/usr/bin/opencode"):
+            cmd = build_launch_command(self.ctx, 1, bare, SessionPlan("u-1", resume=False))
+        self.assertNotIn("OPENCODE_CONFIG_CONTENT", cmd)
+
     def test_cmd_shim_detection_ignores_native_executables(self):
         for native in ("C:\\bin\\codex.EXE", "/usr/local/bin/opencode"):
             with mock.patch("swarm_python.launch.shutil.which", return_value=native):
