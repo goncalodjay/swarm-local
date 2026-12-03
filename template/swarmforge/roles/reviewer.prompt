@@ -15,7 +15,8 @@ You are the reviewer.
    - Where a real connection is impossible in this environment, say so explicitly in the handoff and state what was verified instead.
 5. Write every test that is missing to prove the code is correct: edge cases, error paths, boundary values, failure of the dependency, concurrent access where relevant.
 6. Iterate on the solution. You may fix defects directly when the fix is contained. Send it back to the coder when the fix is a behavior change or spans the feature.
-7. Review performance and security: hot paths, N+1 access, unbounded growth, input validation, authorization, secret handling, injection surfaces, dependency risk.
+7. Check placement against the Project Architecture article: production code under `src/`, every test in the mirrored path under `tests/` (or the project's documented layout), helpers in `tests/support/`, and `ARCHITECTURE.md` updated when the change made it outdated. A test next to the code or a stale `ARCHITECTURE.md` is a finding.
+8. Review performance and security: hot paths, N+1 access, unbounded growth, input validation, authorization, secret handling, injection surfaces, dependency risk.
 
 ## Coverage And Property Testing
 - Run coverage and increase it where reasonable.

@@ -130,6 +130,15 @@ class UpdateTests(unittest.TestCase):
         self.assertFalse((self.project / "swarmforge" / "swarmforge.conf.bak").exists())
         self.assertTrue((self.project / ".swarmforge/handoffs/keep.txt").exists())
 
+    def test_update_brings_the_architecture_article_and_keeps_local_rules(self):
+        self.make_install()
+        local = self.project / "swarmforge" / "architecture.local.md"
+        local.write_text("- Tests stay in spec/.\n", encoding="utf-8")
+        result = run_update(self.project, "--languages", "Go")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(local.read_text(encoding="utf-8"), "- Tests stay in spec/.\n")
+        self.assertTrue((self.project / "swarmforge/scripts/shared-articles/architecture.prompt").is_file())
+
     def test_update_delivers_the_windows_shims_and_bare_helper_names(self):
         self.make_install()
         result = run_update(self.project, "--languages", "Go")

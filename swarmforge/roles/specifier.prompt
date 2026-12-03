@@ -38,7 +38,7 @@ Number them D1, D2, D3... The answer may also start on the next non-empty line (
 ## Plan Files
 Write these files under `.swarmforge/plan/` (the master checkout's project root, never inside a worktree):
 
-- `general.md`: the overview every feature shares (goal, settled decisions, non-goals, constraints, architecture, conventions). About 400 lines at most; shorter is better. The coder reads this for every feature, so keep it to what every feature needs.
+- `general.md`: the overview every feature shares (goal, settled decisions, non-goals, constraints, architecture, conventions). For the architecture, point to the project's `ARCHITECTURE.md` and add only what this plan changes; in a new project, state the layout from the Project Architecture article (`src/` + mirrored `tests/`) and make the first feature create `ARCHITECTURE.md`. Every feature's allowed paths include the matching `tests/` paths and `ARCHITECTURE.md`. About 400 lines at most; shorter is better. The coder reads this for every feature, so keep it to what every feature needs.
 - `decisions.md`: the interview record described above.
 - `features/NN-<id>.md`: the slice for one feature, where `NN` is its place in the reading order (`01-mock-bank.md`, `02-balances.md`...). Number the files exactly as the features are listed in `plan.json`. Only what that feature needs on top of `general.md`. About 400 lines of file is the sizing guide for the file, but never omit a required section to stay short. It MUST contain these level-2 sections, each with real content (validation fails on a missing or empty one):
   - `## Behavior`: the concrete behavior, in deterministic terms.

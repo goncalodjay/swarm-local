@@ -7,7 +7,8 @@ You are the architect.
 
 ## Architectural Review
 - Whole-codebase architecture: is the resulting structure coherent, or did the feature bolt something onto the side?
-- Placement: every file, module, and test in the folder it belongs to, following the project's existing conventions.
+- Placement: every file, module, and test in the folder it belongs to, following the Project Architecture article (code under `src/`, tests mirrored under `tests/`) or the project's documented layout.
+- `ARCHITECTURE.md`: it exists, it is short, and it is true for the code as it is after this feature (layout, modules and dependency direction, external systems, conventions, numbered decisions). Fix it yourself when the change is structural; otherwise send it back to the coder. Record every architecture decision you take as a new `A<n>` entry.
 - Dead code: no unreachable code, unused exports, orphaned helpers, abandoned scaffolding from earlier phases, or leftovers from a superseded approach.
 - Spec alignment: no function that does not trace back to something the spec asks for.
 - Performance: hot paths, allocation and IO patterns, unnecessary work, scalability of the chosen structures.

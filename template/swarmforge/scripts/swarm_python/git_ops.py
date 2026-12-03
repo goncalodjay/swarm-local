@@ -109,8 +109,9 @@ def _sync_role_documents(source: Path, target: Path):
     for name in ("roles", "constitution"):
         if (source / name).is_dir():
             shutil.copytree(source / name, target / name, dirs_exist_ok=True)
-    if (source / "constitution.prompt").is_file():
-        shutil.copy2(source / "constitution.prompt", target / "constitution.prompt")
+    for name in ("constitution.prompt", "architecture.local.md"):
+        if (source / name).is_file():
+            shutil.copy2(source / name, target / name)
 
 
 def sync_worktree_scripts(script_dir: Path, state_dir: Path, roles, sessions_file, roles_file, herdr_session_file):

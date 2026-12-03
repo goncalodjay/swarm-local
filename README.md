@@ -543,6 +543,15 @@ Las herramientas se prueban en paralelo (timeout de 3 s cada una; si una se cuel
 Para refrescar los precompilados (mantenimiento): `scripts/build_toolchain.sh linux-x64` y `scripts/build_toolchain.sh windows-x64` (o `--all`) reescriben `template/toolchain/<triple>/bin`. Los binarios se marcan como `binary` en `.gitattributes` para que Git no los altere.
 
 
+## Arquitectura de los proyectos
+
+Todos los roles reciben el artículo compartido `swarmforge/scripts/shared-articles/architecture.prompt`:
+
+- El código de producción va en `src/`, agrupado por dominio. Los tests van en una carpeta `tests/` separada que espeja `src/` (`src/http/auth.ts` → `tests/http/auth.test.ts`), y los helpers y fixtures en `tests/support/`. Se respetan las convenciones obligatorias de cada lenguaje: en Go los `_test.go` van junto a su paquete, y en Maven/Gradle se usan `src/main` y `src/test`.
+- Cada proyecto tiene un `ARCHITECTURE.md` en la raíz, versionado con el código y escrito para un desarrollador nuevo. Explica qué hace el sistema, el layout de carpetas, los módulos y la dirección de sus dependencias, los sistemas externos, las convenciones y las decisiones numeradas (`A1`, `A2`…). El coder lo actualiza en el mismo commit que lo deja desactualizado, el reviewer lo marca como hallazgo si quedó viejo y el architect lo revisa en cada feature.
+- Un proyecto que ya tiene un layout establecido lo conserva: el código nuevo sigue ese layout y la diferencia queda escrita en `ARCHITECTURE.md`. Los archivos existentes no se mueven salvo que el plan tenga una feature para eso.
+- Las reglas propias de un proyecto van en `swarmforge/architecture.local.md` (opcional, local, no se commitea). Se cargan después del artículo, así que tienen prioridad, y `swarm-kura update` no las toca.
+
 ## Nada del swarm en los commits
 
 Los proyectos solo publican su propio código. El swarm nunca agrega nada suyo a la historia ni a un PR:
