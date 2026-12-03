@@ -5,10 +5,10 @@ import { App } from "./src/app.ts";
 import { detachHint, FileSystemTuiIO, projectRoot, setExitHandler, setTerminalControl, stopSwarmSync } from "./src/io.ts";
 import { keyFromParsed } from "./src/keys.ts";
 import { frameModel, SPINNER_INTERVAL_MS } from "./src/render.ts";
+import { setHerdrSession } from "./src/sound.ts";
 import { selectTheme } from "./src/theme.ts";
 import { FrameMount } from "./src/ui/dashboard.ts";
 import { init, child } from "./src/logger.ts";
-import { alertNeedsHuman } from "./src/notifications.ts";
 import { isTracingConfigured, shutdownTracing } from "./src/instrumentation.ts";
 
 const POLL_INTERVAL_MS = 1000;
@@ -52,6 +52,7 @@ async function runTui(rootSpan: { update: (attrs: Record<string, unknown>) => vo
   const io = new FileSystemTuiIO(root);
   const app = new App(io);
   app.detachHint = detachHint();
+  setHerdrSession(io.socketPath());
   try {
     app.start();
   } catch (err) {
@@ -123,31 +124,16 @@ async function runTui(rootSpan: { update: (attrs: Record<string, unknown>) => vo
   render();
   renderer.start();
 
-  const alertedRoles = new Set<string>();
-  const detectNeedsHumanTransitions = (): void => {
-    for (const agent of app.agents) {
-      const wantsHuman = agent.status === "needs-human";
-      if (wantsHuman && !alertedRoles.has(agent.role)) {
-        alertedRoles.add(agent.role);
-        try {
-          alertNeedsHuman(agent.role);
-        } catch (err) {
-          log.warn({ event: "alert_failed", role: agent.role, err }, "alert dispatch failed");
-        }
-      } else if (!wantsHuman) {
-        alertedRoles.delete(agent.role);
-      }
-    }
-  };
-
   const pollTimer = setInterval(() => {
-    if (app.view === "attached") return;
+    // Keep polling while the human is inside an agent's terminal: another
+    // agent may need them meanwhile, and only the poll raises that alert.
+    // The dashboard is not drawn then, since the terminal belongs to herdr.
     try {
       app.poll();
     } catch (err) {
       log.error({ event: "poll_failed", err }, "poll cycle failed");
     }
-    detectNeedsHumanTransitions();
+    if (app.view === "attached") return;
     render();
   }, POLL_INTERVAL_MS);
   // A pending poll must never hold the process open on its own.

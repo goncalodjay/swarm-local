@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { App, STARTUP_TIMEOUT_MS, type TuiIO } from "../src/app.ts";
-import type { HerdrAgent } from "../src/herdr.ts";
+import { App, HERDR_STALE_POLLS, STARTUP_TIMEOUT_MS, type Alerts, type TuiIO } from "../src/app.ts";
+import { findAgentForRole, type HerdrAgent } from "../src/herdr.ts";
 import { frameModel } from "../src/render.ts";
 import { menuItemIndex, menuItems } from "../src/menu.ts";
 import type { AttachResult, AttachTarget, HandoffSnapshot, Lifecycle, LogFields, Role, TerminalSize } from "../src/types.ts";
@@ -30,7 +30,7 @@ class FakeIO implements TuiIO {
   roles: Role[] = ROLES;
   snapshots = new Map<string, HandoffSnapshot>();
   lifecycles: Record<string, Lifecycle> = {};
-  herdrAgents: HerdrAgent[] = [];
+  herdrAgents: HerdrAgent[] | null = [];
   stopCalls = 0;
   socket = "/tmp/swarmforge/test.sock";
   socketOk = true;
@@ -54,7 +54,7 @@ class FakeIO implements TuiIO {
     return this.lifecycles;
   }
 
-  queryHerdrAgents(): Promise<HerdrAgent[]> {
+  queryHerdrAgents(): Promise<HerdrAgent[] | null> {
     return Promise.resolve(this.herdrAgents);
   }
 
@@ -64,9 +64,12 @@ class FakeIO implements TuiIO {
   }
 
   herdrStatus(role: string, status: HerdrAgent["agent_status"]): void {
-    this.herdrAgents = [{
+    const pane = this.roles.find((r) => r.role === role)?.paneId ?? "w1:p1";
+    const workspace = pane.split(":")[0] ?? "w1";
+    const others = (this.herdrAgents ?? []).filter((a) => a.pane_id !== pane);
+    this.herdrAgents = [...others, {
       agent: "claude", cwd: `/p/.worktrees/${role}`, agent_status: status,
-      terminal_title: null, terminal_title_stripped: null, pane_id: "w1:p1", tab_id: "w1:t1", workspace_id: "w1",
+      terminal_title: null, terminal_title_stripped: null, pane_id: pane, tab_id: `${workspace}:t1`, workspace_id: workspace,
     }];
   }
 
@@ -713,4 +716,116 @@ test("the dashboard animates only while some agent is working or waiting", async
   const before = app.spinnerFrame;
   app.tick();
   assert.equal(app.spinnerFrame, before + 1);
+});
+
+
+class RecordingAlerts implements Alerts {
+  calls: string[] = [];
+  needsHuman(role: string): void { this.calls.push(`needs:${role}`); }
+  finished(role: string): void { this.calls.push(`done:${role}`); }
+}
+
+async function pollOnce(app: App): Promise<void> {
+  app.poll();
+  await new Promise((resolve) => setImmediate(resolve));
+}
+
+function alertingApp(remind = 120_000): { io: FakeIO; app: App; alerts: RecordingAlerts; clock: { t: number } } {
+  const io = new FakeIO();
+  const alerts = new RecordingAlerts();
+  const app = new App(io, alerts, remind);
+  const clock = { t: 0 };
+  app.now = () => clock.t;
+  app.start();
+  return { io, app, alerts, clock };
+}
+
+test("an agent seen blocked is announced even if it was never seen working", async () => {
+  const { io, app, alerts } = alertingApp();
+  io.herdrStatus("architect", "blocked");
+  await pollOnce(app);
+  assert.deepEqual(alerts.calls, ["needs:architect"]);
+});
+
+test("a blocked agent is reminded every remind interval, and only then", async () => {
+  const { io, app, alerts, clock } = alertingApp(120_000);
+  io.herdrStatus("coder", "blocked");
+  await pollOnce(app);
+  clock.t = 60_000;
+  await pollOnce(app);
+  assert.deepEqual(alerts.calls, ["needs:coder"]);
+  clock.t = 120_000;
+  await pollOnce(app);
+  assert.deepEqual(alerts.calls, ["needs:coder", "needs:coder"]);
+});
+
+test("a reminder interval of 0 alerts only once", async () => {
+  const { io, app, alerts, clock } = alertingApp(0);
+  io.herdrStatus("coder", "blocked");
+  await pollOnce(app);
+  clock.t = 10_000_000;
+  await pollOnce(app);
+  assert.deepEqual(alerts.calls, ["needs:coder"]);
+});
+
+test("an agent that is unblocked and blocked again is announced again", async () => {
+  const { io, app, alerts } = alertingApp();
+  io.herdrStatus("reviewer", "blocked");
+  await pollOnce(app);
+  io.herdrStatus("reviewer", "working");
+  await pollOnce(app);
+  io.herdrStatus("reviewer", "blocked");
+  await pollOnce(app);
+  assert.deepEqual(alerts.calls, ["needs:reviewer", "needs:reviewer"]);
+});
+
+test("a working agent that goes idle plays the finished sound", async () => {
+  const { io, app, alerts } = alertingApp();
+  io.herdrStatus("coder", "working");
+  await pollOnce(app);
+  io.herdrStatus("coder", "idle");
+  await pollOnce(app);
+  assert.deepEqual(alerts.calls, ["done:coder"]);
+});
+
+test("alerts keep coming while the human is inside another agent's terminal", async () => {
+  const { io, app, alerts } = alertingApp();
+  app.view = "attached";
+  io.herdrStatus("architect", "blocked");
+  await pollOnce(app);
+  assert.deepEqual(alerts.calls, ["needs:architect"]);
+});
+
+test("a failed herdr query keeps the last statuses for a few polls", async () => {
+  const { io, app } = alertingApp();
+  io.herdrStatus("coder", "working");
+  await pollOnce(app);
+  io.herdrAgents = null;
+  for (let i = 0; i < HERDR_STALE_POLLS; i++) {
+    await pollOnce(app);
+    assert.equal(app.agents[1]?.herdrStatus, "working", `poll ${i}`);
+  }
+  await pollOnce(app);
+  assert.equal(app.agents[1]?.herdrStatus, null);
+});
+
+test("statuses follow the role's pane, not its folder", () => {
+  const agent = (pane: string, cwd: string, status: HerdrAgent["agent_status"]): HerdrAgent => ({
+    agent: "claude", cwd, agent_status: status, terminal_title: null, terminal_title_stripped: null,
+    pane_id: pane, tab_id: "t", workspace_id: "w",
+  });
+  // Two roles on master share a folder; a broken worktree reports another one.
+  const agents = [agent("w1:p1", "/p", "idle"), agent("w4:p1", "/p", "blocked")];
+  assert.equal(findAgentForRole(agents, { paneId: "w4:p1", worktreePath: "/p/.worktrees/architect" })?.agent_status, "blocked");
+  assert.equal(findAgentForRole(agents, { paneId: "w9:p1", worktreePath: "/p" }), null);
+  assert.equal(findAgentForRole(agents, { paneId: "", worktreePath: "/p" })?.pane_id, "w1:p1");
+});
+
+test("herdr notifications go to the swarm's own session", async () => {
+  const { notificationArgs } = await import("../src/sound.ts");
+  assert.deepEqual(
+    notificationArgs("request", "swarm-tui", "coder needs you", "swarmforge-abc").slice(0, 4),
+    ["--session", "swarmforge-abc", "notification", "show"],
+  );
+  assert.equal(notificationArgs("done", "t", "b", "")[0], "notification");
 });
