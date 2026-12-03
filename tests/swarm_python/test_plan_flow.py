@@ -265,7 +265,7 @@ class PublishTests(FlowCase):
         text = note.read_text(encoding="utf-8")
         self.assertIn("to: specifier", text)
         self.assertIn("type: note", text)
-        self.assertIn("swarm plan publish a", text)
+        self.assertIn("swarm-kura plan publish a", text)
         self.assertIn("no 'origin' remote", text)
         self.assertEqual(self.gh.calls, [])
 
@@ -830,7 +830,7 @@ class PublishHardeningTests(SafetyCase):
         self.assertTrue(f["pr_closed_at"])
         (note,) = self.notes()
         self.assertIn("closed without", note)
-        self.assertIn("swarm plan publish a", note)
+        self.assertIn("swarm-kura plan publish a", note)
         calls = len(self.gh.calls)
         self.flow.poll_merges(self.roles, force=True)
         self.assertEqual(len(self.gh.calls), calls)       # polling stopped
@@ -887,7 +887,7 @@ class PublishHardeningTests(SafetyCase):
         flow.on_delivered(self.roles, "architect", {"type": "git_handoff", "task": "a", "commit": self.final[:10]},
                           ["specifier"], "")
         (note,) = self.notes()
-        self.assertIn("swarm plan publish a", note)
+        self.assertIn("swarm-kura plan publish a", note)
 
     def test_pr_body_goes_through_a_redacted_capped_body_file(self):
         secrets = ["ghp_" + "A" * 36, "github_pat_" + "B" * 30, "sk-" + "c" * 30, "AKIA" + "D" * 16,

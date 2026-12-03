@@ -1,4 +1,4 @@
-"""`swarm plan ...`: human-facing commands over the feature plan.
+"""`swarm-kura plan ...`: human-facing commands over the feature plan.
 
 Output of `validate` is read by the specifier agent too, so it stays in
 English; the other subcommands print Spanish text for the human.
@@ -11,7 +11,7 @@ from . import plan_flow
 from .handoff.timefmt import now_iso
 
 USAGE = """\
-Uso: swarm plan <comando>
+Uso: swarm-kura plan <comando>
 
   validate                      valida el plan (errores y advertencias)
   show                          muestra el plan y el contexto de cada feature
@@ -131,7 +131,7 @@ def cmd_approve(plan_dir, env):
         _err(
             "Solo una persona puede aprobar el plan: este comando no se puede "
             "ejecutar desde dentro de un agente (SWARMFORGE_ROLE esta definida). "
-            "Ejecuta `swarm plan approve` desde tu propia terminal."
+            "Ejecuta `swarm-kura plan approve` desde tu propia terminal."
         )
         return 3
     plan = _load(plan_dir)

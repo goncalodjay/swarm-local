@@ -35,7 +35,7 @@ FEATURE_STATUSES = ("pending", "coding", "review", "arch", "awaiting_merge", "me
 IN_PROGRESS = ("coding", "review", "arch", "awaiting_merge")
 
 # Legal feature status moves. The swarm drives most of them from handoffs;
-# the human CLI (`swarm plan set-status`) is checked against the same table.
+# the human CLI (`swarm-kura plan set-status`) is checked against the same table.
 # `pending` is reachable from `coding` only as a manual/rollback reset;
 # `awaiting_merge -> coding` is the human sending a reviewed feature back.
 TRANSITIONS = {
@@ -91,7 +91,7 @@ RECOVERY = (
     "To fix an existing plan: write decisions.md with at least {needed} entries, each `## D<n>: <question>` "
     "plus a real `Decision: <answer>` line; make sure every features/NN-<id>.md has non-empty "
     "'## Behavior', '## Edge cases', '## Acceptance examples', '## Out of scope' and '## Files' sections; "
-    "then ask the user to run `swarm plan approve` again."
+    "then ask the user to run `swarm-kura plan approve` again."
 )
 # Sections every features/NN-<id>.md must contain, non-empty. Size is never
 # checked here: short features must not mean thin specs.
@@ -965,7 +965,7 @@ def coder_context(task, plan_dir=None, role=None):
 # HARDENING, NOT A SECURITY BOUNDARY: an agent running as the same OS user can
 # still edit ~/.swarmforge/approvals. The goal is only to stop an approved plan
 # from silently changing underneath the human (an agent editing plan.json or a
-# feature file after `swarm plan approve`). Status fields are excluded so the
+# feature file after `swarm-kura plan approve`). Status fields are excluded so the
 # CLI / handoff transitions never invalidate the approval.
 
 def approvals_dir():
@@ -1091,7 +1091,7 @@ def approval_errors(plan_dir):
     except (OSError, ValueError, AttributeError):
         return [
             "No recorded approval found for this plan; ask the user to run "
-            "`swarm plan approve` again."
+            "`swarm-kura plan approve` again."
         ]
     try:
         current = content_hash(plan_dir)
@@ -1100,7 +1100,7 @@ def approval_errors(plan_dir):
     if recorded != current:
         return [
             "plan content changed since approval; ask the user to run "
-            "`swarm plan approve` again"
+            "`swarm-kura plan approve` again"
         ]
     return []
 
@@ -1205,7 +1205,7 @@ def reopen_feature(plan_dir, feature_id):
 
     The delivery state of the previous attempt (PR, final commit, review
     rounds, base) is dropped, because the work starts again from a new base.
-    Used by `swarm plan rebase`, the supported recovery path when a feature
+    Used by `swarm-kura plan rebase`, the supported recovery path when a feature
     got stuck (a stale base, a PR that cannot be published, a feature that
     has to be redone)."""
     with plan_lock(plan_dir):
@@ -1669,8 +1669,8 @@ def check_specifier_to_coder(plan_dir, task):
     if not exists(plan_dir):
         return [
             f"No feature plan found at {plan_path(plan_dir)}. Create the plan "
-            "(plan.json, general.md, decisions.md, features/NN-<id>.md), run `swarm plan validate`, "
-            "and ask the user to run `swarm plan approve` before handing work to the coder."
+            "(plan.json, general.md, decisions.md, features/NN-<id>.md), run `swarm-kura plan validate`, "
+            "and ask the user to run `swarm-kura plan approve` before handing work to the coder."
         ]
     try:
         plan = load(plan_dir)
@@ -1680,7 +1680,7 @@ def check_specifier_to_coder(plan_dir, task):
         return ["The feature plan is complete: every feature is merged. There is nothing left to hand off."]
     if plan.get("status") != "approved":
         return [
-            "The feature plan is not approved. Ask the user to run `swarm plan approve`; "
+            "The feature plan is not approved. Ask the user to run `swarm-kura plan approve`; "
             "you cannot approve it yourself."
         ]
     # An approved plan may have been edited into an invalid state since.

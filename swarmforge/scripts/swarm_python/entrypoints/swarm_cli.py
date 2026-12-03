@@ -243,7 +243,7 @@ def run_main(root: str, open_tui: bool = True):
 
     if open_tui:
         # The TUI holds the user until the specifier is ready, and quitting
-        # it runs `./swarm stop`, so this one command covers the whole run.
+        # it runs `swarm-kura stop`, so this one command covers the whole run.
         run_tui(str(ctx.working_dir))
         return
 
@@ -259,7 +259,7 @@ def run_main(root: str, open_tui: bool = True):
           f"the swarm is running.{RESET}")
     print(f"{GREEN}Tip: View or attach with 'herdr session attach "
           f"{ctx.herdr_session}' if needed.{RESET}")
-    print(f"{GREEN}Tip: Stop everything with './swarm stop'.{RESET}")
+    print(f"{GREEN}Tip: Stop everything with 'swarm-kura stop'.{RESET}")
 
 
 def stop_swarm(root: str):
