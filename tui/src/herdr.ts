@@ -22,21 +22,25 @@ interface HerdrListResponse {
   result?: { agents?: HerdrAgent[] };
 }
 
-const DEFAULT_TIMEOUT_MS = 800;
+// `herdr agent list` reads every pane: on a loaded 8GB laptop it can take
+// well over a second, and a timeout used to look like "no agents at all".
+const DEFAULT_TIMEOUT_MS = 2500;
 
-async function queryHerdrAgentsInternal(session: string, timeoutMs: number): Promise<HerdrAgent[]> {
+/** The agents herdr sees, or null when the query failed (timeout, no server,
+ * bad output): a failure must not read as "every agent is idle". */
+async function queryHerdrAgentsInternal(session: string, timeoutMs: number): Promise<HerdrAgent[] | null> {
   return new Promise((resolve) => {
     let proc: ReturnType<typeof spawn>;
     try {
       proc = spawn("herdr", ["--session", session, "agent", "list"], { stdio: ["ignore", "pipe", "pipe"] });
     } catch (err) {
       log.warn({ event: "herdr_spawn_failed", err: errMessage(err) }, "cannot spawn herdr");
-      resolve([]);
+      resolve(null);
       return;
     }
     let stdout = "";
     let settled = false;
-    const finish = (agents: HerdrAgent[]): void => {
+    const finish = (agents: HerdrAgent[] | null): void => {
       if (settled) return;
       settled = true;
       resolve(agents);
@@ -44,7 +48,7 @@ async function queryHerdrAgentsInternal(session: string, timeoutMs: number): Pro
     const timer = setTimeout(() => {
       try { proc.kill(); } catch { /* swallow */ }
       log.warn({ event: "herdr_query_timeout", timeoutMs }, "herdr query timeout");
-      finish([]);
+      finish(null);
     }, timeoutMs);
     proc.stdout.on("data", (chunk: Buffer) => {
       stdout += chunk.toString("utf8");
@@ -55,13 +59,13 @@ async function queryHerdrAgentsInternal(session: string, timeoutMs: number): Pro
     proc.on("error", (err) => {
       clearTimeout(timer);
       log.warn({ event: "herdr_spawn_error", err: errMessage(err) }, "herdr spawn error");
-      finish([]);
+      finish(null);
     });
     proc.on("exit", (code) => {
       clearTimeout(timer);
       if (code !== 0) {
         log.debug({ event: "herdr_exit_nonzero", code }, "herdr exited non-zero");
-        return finish([]);
+        return finish(null);
       }
       try {
         const parsed = JSON.parse(stdout) as HerdrListResponse;
@@ -70,13 +74,13 @@ async function queryHerdrAgentsInternal(session: string, timeoutMs: number): Pro
         finish(agents);
       } catch (err) {
         log.warn({ event: "herdr_parse_failed", err: errMessage(err) }, "cannot parse herdr json");
-        finish([]);
+        finish(null);
       }
     });
   });
 }
 
-export async function queryHerdrAgents(session: string, timeoutMs = DEFAULT_TIMEOUT_MS): Promise<HerdrAgent[]> {
+export async function queryHerdrAgents(session: string, timeoutMs = DEFAULT_TIMEOUT_MS): Promise<HerdrAgent[] | null> {
   if (!isTracingConfigured()) {
     return queryHerdrAgentsInternal(session, timeoutMs);
   }
@@ -87,7 +91,7 @@ export async function queryHerdrAgents(session: string, timeoutMs = DEFAULT_TIME
   );
   try {
     const agents = await queryHerdrAgentsInternal(session, timeoutMs);
-    span.update({ output: { count: agents.length, statuses: agents.map(a => a.agent_status) } });
+    span.update({ output: agents ? { count: agents.length, statuses: agents.map(a => a.agent_status) } : { failed: true } });
     return agents;
   } catch (err) {
     span.update({ output: { error: errMessage(err) }, level: "ERROR" });
@@ -99,6 +103,20 @@ export async function queryHerdrAgents(session: string, timeoutMs = DEFAULT_TIME
 
 export function findAgentForCwd(agents: HerdrAgent[], cwd: string): HerdrAgent | null {
   return agents.find((a) => a.cwd === cwd) ?? null;
+}
+
+/**
+ * The agent running in a role's pane. The pane is the role's identity: two
+ * roles can share a folder (both on master) and a role's folder can be off
+ * (a broken worktree), so the folder is only a fallback for a role whose
+ * pane id is unknown.
+ */
+export function findAgentForRole(
+  agents: HerdrAgent[],
+  role: { paneId: string; worktreePath: string },
+): HerdrAgent | null {
+  if (role.paneId) return agents.find((a) => a.pane_id === role.paneId) ?? null;
+  return findAgentForCwd(agents, role.worktreePath);
 }
 
 export function mapHerdrStatusToTui(status: HerdrStatus): "working" | "needs-human" | "finished-idle" | "idle" {

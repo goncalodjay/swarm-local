@@ -1,6 +1,7 @@
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
+import { parseHistory, type HistoryEntry } from "./history.ts";
 import { parseRoles } from "./roles.ts";
 import { readHandoffSnapshot } from "./handoffs.ts";
 import { appendLogEntry, logPathForRoot } from "./log.ts";
@@ -292,10 +293,41 @@ export class FileSystemTuiIO implements TuiIO {
     });
   }
 
-  queryHerdrAgents(): Promise<HerdrAgent[]> {
+  queryHerdrAgents(): Promise<HerdrAgent[] | null> {
     const herdrSession = this.socketPath();
     if (herdrSession === "") return Promise.resolve([]);
     return queryHerdrAgentsImpl(herdrSession);
+  }
+
+  readHistory(): HistoryEntry[] {
+    const file = path.join(this.root, ".swarmforge", "history", "history.jsonl");
+    if (!existsSync(file)) return [];
+    try {
+      return parseHistory(readFileSync(file, "utf8"));
+    } catch (err) {
+      log.warn({ event: "history_read_failed", file, err: errMessage(err) }, "cannot read history");
+      return [];
+    }
+  }
+
+  readLastAnswer(role: string): string | null {
+    const file = path.join(this.root, ".swarmforge", "history", "last", `${role}.txt`);
+    try {
+      return existsSync(file) ? readFileSync(file, "utf8") : null;
+    } catch {
+      return null;
+    }
+  }
+
+  /** `.swarmforge/wake/<role>`: the scheduler launches the role on its next tick. */
+  requestWake(role: string): void {
+    try {
+      const dir = path.join(this.root, ".swarmforge", "wake");
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(path.join(dir, role), "");
+    } catch (err) {
+      log.warn({ event: "wake_request_failed", role, err: errMessage(err) }, "cannot request wake");
+    }
   }
 
   stopSwarm(): Promise<void> {

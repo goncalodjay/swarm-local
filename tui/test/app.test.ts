@@ -1,7 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { App, STARTUP_TIMEOUT_MS, type TuiIO } from "../src/app.ts";
-import type { HerdrAgent } from "../src/herdr.ts";
+import { App, HERDR_STALE_POLLS, STARTUP_TIMEOUT_MS, WAKE_TIMEOUT_MS, type Alerts, type TuiIO } from "../src/app.ts";
+import { findAgentForRole, type HerdrAgent } from "../src/herdr.ts";
+import { parseHistory } from "../src/history.ts";
 import { frameModel } from "../src/render.ts";
 import { menuItemIndex, menuItems } from "../src/menu.ts";
 import type { AttachResult, AttachTarget, HandoffSnapshot, Lifecycle, LogFields, Role, TerminalSize } from "../src/types.ts";
@@ -30,7 +31,7 @@ class FakeIO implements TuiIO {
   roles: Role[] = ROLES;
   snapshots = new Map<string, HandoffSnapshot>();
   lifecycles: Record<string, Lifecycle> = {};
-  herdrAgents: HerdrAgent[] = [];
+  herdrAgents: HerdrAgent[] | null = [];
   stopCalls = 0;
   socket = "/tmp/swarmforge/test.sock";
   socketOk = true;
@@ -54,8 +55,22 @@ class FakeIO implements TuiIO {
     return this.lifecycles;
   }
 
-  queryHerdrAgents(): Promise<HerdrAgent[]> {
+  queryHerdrAgents(): Promise<HerdrAgent[] | null> {
     return Promise.resolve(this.herdrAgents);
+  }
+
+  historyText = "";
+  lastAnswers: Record<string, string> = {};
+  readHistory() {
+    return parseHistory(this.historyText);
+  }
+  readLastAnswer(role: string): string | null {
+    return this.lastAnswers[role] ?? null;
+  }
+
+  wakeRequests: string[] = [];
+  requestWake(role: string): void {
+    this.wakeRequests.push(role);
   }
 
   stopSwarm(): Promise<void> {
@@ -64,9 +79,12 @@ class FakeIO implements TuiIO {
   }
 
   herdrStatus(role: string, status: HerdrAgent["agent_status"]): void {
-    this.herdrAgents = [{
+    const pane = this.roles.find((r) => r.role === role)?.paneId ?? "w1:p1";
+    const workspace = pane.split(":")[0] ?? "w1";
+    const others = (this.herdrAgents ?? []).filter((a) => a.pane_id !== pane);
+    this.herdrAgents = [...others, {
       agent: "claude", cwd: `/p/.worktrees/${role}`, agent_status: status,
-      terminal_title: null, terminal_title_stripped: null, pane_id: "w1:p1", tab_id: "w1:t1", workspace_id: "w1",
+      terminal_title: null, terminal_title_stripped: null, pane_id: pane, tab_id: `${workspace}:t1`, workspace_id: workspace,
     }];
   }
 
@@ -208,7 +226,7 @@ test("an unexpected session end returns to the dashboard with a non-transient er
   assert.equal(app.attachError, "server disconnected unexpectedly");
 });
 
-test("enter on a parked agent opens its terminal so the human can resume it", async () => {
+test("enter on a parked agent wakes it and opens its terminal once it runs", async () => {
   const io = new FakeIO();
   io.lifecycles = { specifier: "running", coder: "parked" };
   io.herdrStatus("specifier", "idle");
@@ -217,13 +235,53 @@ test("enter on a parked agent opens its terminal so the human can resume it", as
   await settle(app);
   app.selection = 1;
   app.focus = "agents";
+  await app.press("enter");
+  assert.deepEqual(io.wakeRequests, ["coder"]);
+  assert.equal(app.view, "dashboard");
+  assert.match(app.hint ?? "", /waking coder/);
+  assert.deepEqual(io.attaches, []);
+  app.selection = 0; // the human may move meanwhile
+  io.lifecycles = { specifier: "running", coder: "running" };
+  await settle(app);
+  assert.equal(app.view, "attached");
+  assert.equal(app.selection, 1);
+  io.detach();
+  await settle(app);
+  assert.deepEqual(io.attaches, [{ session: "w2", pane: "w2:p1", socket: "/tmp/swarmforge/test.sock" }]);
+  assert.equal(app.waking, null);
+});
+
+test("enter again while an agent wakes opens its shell right away", async () => {
+  const io = new FakeIO();
+  io.lifecycles = { coder: "parked" };
+  const app = new App(io);
+  app.start();
+  app.selection = 1;
+  app.focus = "agents";
+  await app.press("enter");
   const attaching = app.press("enter");
   assert.equal(app.view, "attached");
   io.detach();
   await attaching;
-  assert.deepEqual(io.attaches, [{ session: "w2", pane: "w2:p1", socket: "/tmp/swarmforge/test.sock" }]);
-  assert.equal(app.attachError, null);
+  assert.equal(io.attaches.length, 1);
   assert.ok(io.logCalls.some((c) => c.event === "attach_start" && c.fields.lifecycle === "parked"));
+});
+
+test("an agent that does not wake in time has its shell opened to resume by hand", async () => {
+  const io = new FakeIO();
+  io.lifecycles = { coder: "parked" };
+  const app = new App(io);
+  let now = 0;
+  app.now = () => now;
+  app.start();
+  app.selection = 1;
+  app.focus = "agents";
+  await app.press("enter");
+  now = WAKE_TIMEOUT_MS;
+  await settle(app);
+  assert.equal(app.view, "attached");
+  assert.match(app.attachError ?? "", /did not start/);
+  io.detach();
 });
 
 test("a role with no recorded pane still attaches (the io falls back to the full client)", async () => {
@@ -253,7 +311,7 @@ test("enter on a running agent still attaches when others are parked", async () 
   assert.deepEqual(io.attaches, [{ session: "w2", pane: "w2:p1", socket: "/tmp/swarmforge/test.sock" }]);
 });
 
-test("starting and failed agents open their terminal too", async () => {
+test("a starting agent opens at once and a failed one is woken first", async () => {
   for (const lifecycle of ["starting", "failed"] as const) {
     const io = new FakeIO();
     io.lifecycles = { coder: lifecycle };
@@ -264,7 +322,8 @@ test("starting and failed agents open their terminal too", async () => {
     const attaching = app.press("enter");
     io.detach();
     await attaching;
-    assert.equal(io.attaches.length, 1, lifecycle);
+    assert.equal(io.attaches.length, lifecycle === "starting" ? 1 : 0, lifecycle);
+    assert.deepEqual(io.wakeRequests, lifecycle === "failed" ? ["coder"] : [], lifecycle);
     assert.equal(app.attachError, null);
   }
 });
@@ -713,4 +772,148 @@ test("the dashboard animates only while some agent is working or waiting", async
   const before = app.spinnerFrame;
   app.tick();
   assert.equal(app.spinnerFrame, before + 1);
+});
+
+
+class RecordingAlerts implements Alerts {
+  calls: string[] = [];
+  needsHuman(role: string): void { this.calls.push(`needs:${role}`); }
+  finished(role: string): void { this.calls.push(`done:${role}`); }
+}
+
+async function pollOnce(app: App): Promise<void> {
+  app.poll();
+  await new Promise((resolve) => setImmediate(resolve));
+}
+
+function alertingApp(remind = 120_000): { io: FakeIO; app: App; alerts: RecordingAlerts; clock: { t: number } } {
+  const io = new FakeIO();
+  const alerts = new RecordingAlerts();
+  const app = new App(io, alerts, remind);
+  const clock = { t: 0 };
+  app.now = () => clock.t;
+  app.start();
+  return { io, app, alerts, clock };
+}
+
+test("an agent seen blocked is announced even if it was never seen working", async () => {
+  const { io, app, alerts } = alertingApp();
+  io.herdrStatus("architect", "blocked");
+  await pollOnce(app);
+  assert.deepEqual(alerts.calls, ["needs:architect"]);
+});
+
+test("a blocked agent is reminded every remind interval, and only then", async () => {
+  const { io, app, alerts, clock } = alertingApp(120_000);
+  io.herdrStatus("coder", "blocked");
+  await pollOnce(app);
+  clock.t = 60_000;
+  await pollOnce(app);
+  assert.deepEqual(alerts.calls, ["needs:coder"]);
+  clock.t = 120_000;
+  await pollOnce(app);
+  assert.deepEqual(alerts.calls, ["needs:coder", "needs:coder"]);
+});
+
+test("a reminder interval of 0 alerts only once", async () => {
+  const { io, app, alerts, clock } = alertingApp(0);
+  io.herdrStatus("coder", "blocked");
+  await pollOnce(app);
+  clock.t = 10_000_000;
+  await pollOnce(app);
+  assert.deepEqual(alerts.calls, ["needs:coder"]);
+});
+
+test("an agent that is unblocked and blocked again is announced again", async () => {
+  const { io, app, alerts } = alertingApp();
+  io.herdrStatus("reviewer", "blocked");
+  await pollOnce(app);
+  io.herdrStatus("reviewer", "working");
+  await pollOnce(app);
+  io.herdrStatus("reviewer", "blocked");
+  await pollOnce(app);
+  assert.deepEqual(alerts.calls, ["needs:reviewer", "needs:reviewer"]);
+});
+
+test("a working agent that goes idle plays the finished sound", async () => {
+  const { io, app, alerts } = alertingApp();
+  io.herdrStatus("coder", "working");
+  await pollOnce(app);
+  io.herdrStatus("coder", "idle");
+  await pollOnce(app);
+  assert.deepEqual(alerts.calls, ["done:coder"]);
+});
+
+test("alerts keep coming while the human is inside another agent's terminal", async () => {
+  const { io, app, alerts } = alertingApp();
+  app.view = "attached";
+  io.herdrStatus("architect", "blocked");
+  await pollOnce(app);
+  assert.deepEqual(alerts.calls, ["needs:architect"]);
+});
+
+test("a failed herdr query keeps the last statuses for a few polls", async () => {
+  const { io, app } = alertingApp();
+  io.herdrStatus("coder", "working");
+  await pollOnce(app);
+  io.herdrAgents = null;
+  for (let i = 0; i < HERDR_STALE_POLLS; i++) {
+    await pollOnce(app);
+    assert.equal(app.agents[1]?.herdrStatus, "working", `poll ${i}`);
+  }
+  await pollOnce(app);
+  assert.equal(app.agents[1]?.herdrStatus, null);
+});
+
+test("statuses follow the role's pane, not its folder", () => {
+  const agent = (pane: string, cwd: string, status: HerdrAgent["agent_status"]): HerdrAgent => ({
+    agent: "claude", cwd, agent_status: status, terminal_title: null, terminal_title_stripped: null,
+    pane_id: pane, tab_id: "t", workspace_id: "w",
+  });
+  // Two roles on master share a folder; a broken worktree reports another one.
+  const agents = [agent("w1:p1", "/p", "idle"), agent("w4:p1", "/p", "blocked")];
+  assert.equal(findAgentForRole(agents, { paneId: "w4:p1", worktreePath: "/p/.worktrees/architect" })?.agent_status, "blocked");
+  assert.equal(findAgentForRole(agents, { paneId: "w9:p1", worktreePath: "/p" }), null);
+  assert.equal(findAgentForRole(agents, { paneId: "", worktreePath: "/p" })?.pane_id, "w1:p1");
+});
+
+test("herdr notifications go to the swarm's own session", async () => {
+  const { notificationArgs } = await import("../src/sound.ts");
+  assert.deepEqual(
+    notificationArgs("request", "swarm-tui", "coder needs you", "swarmforge-abc").slice(0, 4),
+    ["--session", "swarmforge-abc", "notification", "show"],
+  );
+  assert.equal(notificationArgs("done", "t", "b", "")[0], "notification");
+});
+
+test("h opens the selected agent's history, scrolls, and h or Esc close it", async () => {
+  const io = new FakeIO();
+  io.historyText = Array.from({ length: 40 }, (_, i) =>
+    JSON.stringify({ at: `2026-12-03T10:${String(i).padStart(2, "0")}:00Z`, from: "coder", to: ["reviewer"], type: "git_handoff", task: `t${i}`, body: "## Cambios\n- x" }),
+  ).join("\n");
+  io.lastAnswers = { coder: "terminé" };
+  const app = new App(io);
+  app.start();
+  await settle(app);
+  app.selection = 1;
+  app.focus = "agents";
+  assert.match(frameModel(app).recent[0]?.text ?? "", /Recent messages/);
+  await app.press("h");
+  assert.equal(app.historyView?.role, "coder");
+  assert.equal(frameModel(app).historyView?.lines[0], "Last answer from coder:");
+  await app.press("j");
+  await app.press("j");
+  assert.equal(app.historyView?.scroll, 2);
+  await app.press("k");
+  assert.equal(app.historyView?.scroll, 1);
+  await app.press("G");
+  assert.ok((app.historyView?.scroll ?? 0) > 1);
+  await app.press("enter"); // ignored while the history is open
+  assert.deepEqual(io.attaches, []);
+  await app.press("h");
+  assert.equal(app.historyView, null);
+  await app.press("h");
+  await app.press("esc");
+  assert.equal(app.historyView, null);
+  assert.equal(app.selection, 1);
 });

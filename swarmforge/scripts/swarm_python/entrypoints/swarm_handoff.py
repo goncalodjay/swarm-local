@@ -7,6 +7,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent.parent))
 import os
 import subprocess
 
+from swarm_python import history
 from swarm_python import plan as planlib
 from swarm_python import worktree_ops
 from swarm_python.handoff.format import parse_draft
@@ -33,8 +34,11 @@ to: <role>[,<role>...]
 priority: NN
 message: <one line, max 80 chars>
 
-Optionally, after a blank line, add free-form text: defects, context,
-review notes. It is appended to the generated payload verbatim.
+After a blank line, add the summary for the human. A git_handoff (except the
+specifier's feature dispatch) MUST have a '## Cambios' / '## Changes' section
+(a failing review may use '## Defectos' / '## Defects') with at least one
+'- ' item, ideally followed by '## Decisiones' and '## Pendientes'. It is
+appended to the generated payload verbatim and kept in the swarm's history.
 """
 
 
@@ -179,7 +183,7 @@ def _coder_base_problem(plan_dir, base_commit):
     return (
         f"The coder's worktree is not on the base commit of this handoff: {message}. "
         f"Reconcile it (rebase or reset it onto {base_commit[:10]}) or run "
-        f"`swarm plan rebase <feature-id>` and hand the feature off again."
+        f"`swarm-kura plan rebase <feature-id>` and hand the feature off again."
     )
 
 
@@ -195,7 +199,7 @@ def mark_feature_coding(sender, headers, recipients, base_commit=None):
     Ordering (validate -> mark coding -> write outbox -> remove draft) is the
     safest of the options: if the process dies after marking but before the
     outbox write, the worst case is a feature stuck in `coding` with no
-    handoff (visible, fixed with `swarm plan set-status <id> pending`, and we
+    handoff (visible, fixed with `swarm-kura plan set-status <id> pending`, and we
     roll back on ordinary failures). The opposite order could leave a queued
     handoff with a `pending` feature, which lets the specifier hand the same
     feature to the coder twice. Marking here (not in handoffd.deliver) also
@@ -210,7 +214,7 @@ def mark_feature_coding(sender, headers, recipients, base_commit=None):
     try:
         errors, snapshot = planlib.reserve_feature(planlib.locate_plan_dir(), task, base)
     except (planlib.PlanError, OSError) as e:
-        _loud_transition_failure(task, e, f"swarm plan set-status {task} coding")
+        _loud_transition_failure(task, e, f"swarm-kura plan set-status {task} coding")
         return None, []
     return snapshot, errors
 
@@ -299,7 +303,7 @@ def apply_feature_transition(sender, headers, recipients, canonical_commit, extr
     except (planlib.PlanError, OSError) as e:
         move = planlib.planned_transition(sender, recipients, headers.get("verdict"))
         target = move[1] if move else "<status>"
-        _loud_transition_failure(task, e, f"swarm plan set-status {task} {target} --force")
+        _loud_transition_failure(task, e, f"swarm-kura plan set-status {task} {target} --force")
         return None, extra_body
     if transition is None:
         return None, extra_body
@@ -323,8 +327,8 @@ def rollback_feature(headers, snapshot):
     except (planlib.PlanError, OSError) as e:
         print(
             f"WARNING: the handoff failed and feature '{task}' could not be rolled back "
-            f"({e}). Check it with `swarm plan status` and fix it with "
-            f"`swarm plan set-status {task} <status> --force`.",
+            f"({e}). Check it with `swarm-kura plan status` and fix it with "
+            f"`swarm-kura plan set-status {task} <status> --force`.",
             file=sys.stderr,
         )
 
@@ -345,6 +349,9 @@ def main():
     parsed = parse_draft(draft)
     validation = validate(parsed["headers"], parsed["ordered"], sender)
     all_errors = list(parsed["errors"]) + list(validation["errors"])
+
+    if not all_errors and parsed["headers"].get("type") == "git_handoff" and sender != "specifier":
+        all_errors += history.summary_errors(parsed["body"])
 
     if all_errors:
         error_report(draft, all_errors)

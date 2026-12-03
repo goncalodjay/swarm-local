@@ -54,6 +54,8 @@ export function model(
     herdrTotal: agents.length,
     spinnerFrame: 0,
     detachHint: "",
+    recent: [],
+    historyView: null,
     ...overrides,
   };
 }

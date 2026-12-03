@@ -25,7 +25,7 @@ Safety rules that hold everywhere in this module:
 
 In the daemon all of the above runs on ONE background worker thread fed by a
 queue, so handoff delivery and the scheduler tick are never blocked by git or
-gh. With `synchronous=True` (tests and the `swarm plan` CLI) the same work runs
+gh. With `synchronous=True` (tests and the `swarm-kura plan` CLI) the same work runs
 inline on the calling thread.
 
 Git and gh are reached through injectable runners, so tests need no network.
@@ -43,6 +43,7 @@ import uuid
 from collections import namedtuple
 from pathlib import Path
 
+from . import git_guard
 from . import plan as planlib
 from . import worktree_ops
 from .env import env_long
@@ -159,57 +160,60 @@ def _position(feats, feature):
     return 1
 
 
+# Headings of the PR text the swarm adds itself, by plan language. The
+# description proper is the architect's, written in that language.
+PR_TEXT = {
+    "es": {"summary": "Resumen", "acceptance": "Criterios de aceptación",
+           "series": "Parte {i} de {n}.", "previous": "PR anterior: {url}"},
+    "en": {"summary": "Summary", "acceptance": "Acceptance criteria",
+           "series": "Part {i} of {n}.", "previous": "Previous PR: {url}"},
+}
+
+
+def pr_language(plan):
+    lang = str(plan.get("language") or "").strip().lower()[:2]
+    return lang if lang in PR_TEXT else "en"
+
+
 def pr_title(plan, feature):
     feats = planlib._features(plan)
     index = _position(feats, feature)
-    return f"{feature.get('title', feature.get('id', ''))} ({plan.get('title', plan.get('id', ''))}, {index}/{len(feats)})"
+    return f"{feature.get('title', feature.get('id', ''))} ({index}/{len(feats)})"
 
 
 def build_pr_body(plan, feature, metrics=None, previous_url=""):
-    """PR description (English). Advisory numbers only: ~400 lines never blocks.
+    """PR description for a human reviewer, in the plan's language.
 
-    Documentation intent: the plan, specs and briefs live in the ignored
-    `.swarmforge/plan/` directory, so they are never part of the pushed commit.
-    The commit is pushed exactly as the architect handed it over."""
+    The architect's completion report IS the description (what changed, by
+    area, how, how to test it). When it already has its own headings it is
+    used as written; otherwise it goes under a summary heading after the
+    feature's summary. Nothing names the roles or the swarm, and the plan
+    metrics stay in the plan (`swarm-kura plan status`): `metrics` is kept
+    in the signature for callers, not printed.
+
+    The plan, specs and briefs live in the ignored `.swarmforge/plan/`
+    directory, so they are never part of the pushed commit."""
+    text = PR_TEXT[pr_language(plan)]
     feats = planlib._features(plan)
     index = _position(feats, feature)
-    lines = ["## Summary", "", str(feature.get("summary", "")).strip() or "(no summary)", ""]
     report = str(feature.get("report", "")).strip()[:MAX_REPORT_CHARS]
-    if report:
-        lines += ["## Architect report", "", report, ""]
-    lines += ["## Acceptance criteria", ""]
-    lines += [f"- [ ] {a}" for a in feature.get("acceptance", [])]
-    lines += ["", "## Plan metrics (advisory)", ""]
-    if metrics:
-        prod = metrics.get("prod_lines", 0)
-        target = planlib.LINE_GUIDE
-        lines.append(
-            f"- Production lines changed: ~{prod} (target ~{target}, "
-            f"{'over target' if prod > target else 'within target'})"
-        )
-        outside = metrics.get("outside_allowed") or []
-        if outside:
-            shown = ", ".join(f"`{p}`" for p in outside[:15])
-            more = f" (+{len(outside) - 15} more)" if len(outside) > 15 else ""
-            lines.append(f"- Files outside allowed_paths: {len(outside)}: {shown}{more}")
-        else:
-            lines.append("- Files outside allowed_paths: none")
+    summary = str(feature.get("summary", "")).strip()
+    if re.search(r"(?m)^#{1,3} ", report):
+        lines = [report, ""]
     else:
-        lines.append("- Size and scope metrics are not available for this feature")
-    rounds = feature.get("review_rounds", 0)
-    lines.append(
-        f"- Review rounds: {rounds if isinstance(rounds, int) and not isinstance(rounds, bool) else 0}; "
-        f"escalated to the architect: {'yes' if feature.get('escalated') else 'no'}"
-    )
-    lines += ["", f"Previous feature PR: {previous_url}" if previous_url else "Previous feature PR: none (first PR of the plan)"]
-    lines += [
-        "",
-        "---",
-        f"Opened automatically by SwarmForge (plan `{plan.get('id', '')}`, feature {index} of {len(feats)}). "
-        "The swarm never merges PRs: review and merge this one, and it will detect the merge "
-        "and continue with the next feature.",
-    ]
-    return "\n".join(lines) + "\n"
+        lines = [f"## {text['summary']}", ""]
+        lines += [part for part in (summary, report) if part]
+        lines.append("")
+    acceptance = [a for a in feature.get("acceptance", []) if str(a).strip()]
+    if acceptance:
+        lines += [f"## {text['acceptance']}", ""]
+        lines += [f"- [ ] {a}" for a in acceptance]
+        lines.append("")
+    footer = text["series"].format(i=index, n=len(feats))
+    if previous_url:
+        footer += " " + text["previous"].format(url=previous_url)
+    lines.append(footer)
+    return "\n".join(lines).rstrip() + "\n"
 
 
 def extract_report(body):
@@ -356,14 +360,14 @@ class PlanFlow:
         pins = planlib.approval_pins(self.plan_dir)
         if pins is None:
             return "", ("no approval record with pinned delivery targets exists; "
-                        "ask the user to run `swarm plan approve` again")
+                        "ask the user to run `swarm-kura plan approve` again")
         if pins["base_branch"] != base:
             return "", (f"base_branch is '{base}' but '{pins['base_branch']}' was approved; "
-                        "ask the user to run `swarm plan approve` again if the change is intended")
+                        "ask the user to run `swarm-kura plan approve` again if the change is intended")
         url = self._origin_url()
         if url and url != pins["origin_url"]:
             return "", ("the origin remote URL changed since the plan was approved; "
-                        "ask the user to check it and run `swarm plan approve` again")
+                        "ask the user to check it and run `swarm-kura plan approve` again")
         return base, ""
 
     def _base_ref(self, base):
@@ -464,6 +468,13 @@ class PlanFlow:
             return PublishResult(
                 False, f"The final commit {final[:10]} does not descend from the recorded base "
                        f"commit {str(recorded_base)[:10]}; refusing to push it.", "")
+        leaked = self._swarm_files_in(recorded_base or base, final)
+        if leaked:
+            shown = ", ".join(leaked[:10]) + (f" (+{len(leaked) - 10} more)" if len(leaked) > 10 else "")
+            return PublishResult(
+                False, f"The final commit {final[:10]} adds or changes swarm files, which are never "
+                       f"published: {shown}. Remove them from the commit (they belong in "
+                       f".swarmforge/acceptance/ or stay untracked) and hand the feature over again.", "")
         branch = self._feature_branch(plan, feature)
         if republish:
             branch = next_revision_branch(branch)
@@ -495,11 +506,20 @@ class PlanFlow:
                 False, f"The commit was pushed to '{branch}' but gh pr create failed: "
                        f"{self._last_gh_error or 'no PR url returned'}", "")
         planlib.update_feature(self.plan_dir, feature_id, pr_url=url, published_at=now_iso(),
-                               pub_branch=branch, pr_closed_at=None)
+                               pub_branch=branch, pr_closed_at=None,
+                               **({"metrics": metrics} if metrics else {}))
         self._log("published", feature_id, url)
         return PublishResult(True, f"Published {feature_id}: {url}", url)
 
     _last_gh_error = ""
+
+    def _swarm_files_in(self, base, final):
+        """Paths of the swarm (features/, acceptance/, .swarmforge/...) that
+        the commit changes relative to its base."""
+        diff = self._g("diff", "--name-only", "--no-renames", "--diff-filter=ACMR", base, final)
+        if diff.rc != 0:
+            return []
+        return git_guard.swarm_paths_in(diff.out.splitlines(), Path(self.root))
 
     def _open_pr(self, plan, feature, base, branch, final, body):
         """Create the PR (body through a temp file) or reuse an OPEN one that
@@ -551,14 +571,14 @@ class PlanFlow:
         self._log("publish-failed", task, why)
         try:
             self._send_note(
-                roles, f"PR for '{task}' not opened; run: swarm plan publish {task}"[:80],
+                roles, f"PR for '{task}' not opened; run: swarm-kura plan publish {task}"[:80],
                 f"SwarmForge could not publish feature '{task}' automatically.\n\nReason: {why}\n\n"
                 f"The feature stays 'awaiting_merge'. Tell the user, who can fix the cause "
-                f"(remote, gh login) and run `swarm plan publish {task}`, or push the "
+                f"(remote, gh login) and run `swarm-kura plan publish {task}`, or push the "
                 f"`swarmforge-architect` branch and open the PR by hand. Merge detection keeps "
                 f"working once the commit lands on the base branch. Without gh and a login, "
                 f"squash or rebase merges cannot be detected: the user then runs "
-                f"`swarm plan set-status {task} merged`.")
+                f"`swarm-kura plan set-status {task} merged`.")
         except Exception as e:  # noqa: BLE001
             self._log("notify-error", repr(e))
 
@@ -697,7 +717,7 @@ class PlanFlow:
             f"commit do not match what SwarmForge published, so it was ignored and the feature is "
             f"not treated as merged. Tell the user to check the PR "
             f"({feature.get('pr_url') or 'no url recorded'}) and, if it really was merged, run "
-            f"`swarm plan set-status {fid} merged`.")
+            f"`swarm-kura plan set-status {fid} merged`.")
 
     def _on_closed(self, roles, feature):
         fid = feature["id"]
@@ -708,8 +728,8 @@ class PlanFlow:
             f"PR for '{fid}' was closed without merging."[:80],
             f"The PR of feature '{fid}' ({feature.get('pr_url', 'no url')}) was closed without being "
             f"merged. SwarmForge stopped polling this feature. Tell the user: to publish it again "
-            f"they run `swarm plan publish {fid}` (a fresh branch is used), or they send the feature "
-            f"back with `swarm plan set-status {fid} coding`.")
+            f"they run `swarm-kura plan publish {fid}` (a fresh branch is used), or they send the feature "
+            f"back with `swarm-kura plan set-status {fid} coding`.")
 
     # -- 3. sync -------------------------------------------------------------------
 
@@ -799,7 +819,7 @@ class PlanFlow:
         """Bring the checkout and idle worktrees up to the merged base, then
         dispatch the next feature. Returns action descriptions; an empty list
         means it was deferred and will be retried on a later poll. Decide and
-        act happen under one cross-process lock (daemon vs `swarm plan sync`)."""
+        act happen under one cross-process lock (daemon vs `swarm-kura plan sync`)."""
         try:
             with planlib.plan_lock(self.plan_dir, "plan-flow.lock", stale=FLOW_LOCK_STALE_S):
                 return self._sync_locked(feature_id, roles, fetch_state)
@@ -908,7 +928,7 @@ class PlanFlow:
             f"The other roles were updated and the next feature was dispatched, but the "
             f"listed worktrees are still on the previous base. Tell the user: finish or "
             f"discard that work (commit, stash or abort the git operation, empty the "
-            f"outbox) and SwarmForge retries on its own, or they run `swarm plan sync`.")
+            f"outbox) and SwarmForge retries on its own, or they run `swarm-kura plan sync`.")
 
     def _worktree_blocker(self, role, name, path, head, final):
         """Why this worktree must not be reset now ('' = safe). May create a
@@ -982,7 +1002,7 @@ class PlanFlow:
                     f"Feature '{fid}' was merged but the worktrees could not be synced after {count} "
                     f"attempts. What blocks it: {why}. Tell the user to finish or discard that work "
                     f"(commit, stash or abort the git operation, empty the outbox); SwarmForge retries "
-                    f"on its own, or the user runs `swarm plan sync`.")
+                    f"on its own, or the user runs `swarm-kura plan sync`.")
                 planlib.update_feature(self.plan_dir, fid, defer_noted_at=now_iso())
             except Exception as e:  # noqa: BLE001
                 self._log("notify-error", repr(e))
@@ -1108,7 +1128,7 @@ class PlanFlow:
         self._send_note(roles, f"Feature {merged_id} marked merged by hand."[:80],
                         f"Feature '{merged_id}' was marked merged by hand, so SwarmForge did not reset "
                         f"the role worktrees and did not dispatch the next feature. Tell the user to run "
-                        f"`swarm plan set-status {merged_id} merged` only after real PR merges "
+                        f"`swarm-kura plan set-status {merged_id} merged` only after real PR merges "
                         f"(the swarm detects those itself), and hand off the next ready feature "
                         f"yourself once the worktrees are on the new base.{extra}")
         return f"'{merged_id}' marked merged by hand; worktrees untouched, next feature not dispatched"
@@ -1135,7 +1155,7 @@ class PlanFlow:
         if nxt is None:
             self._send_note(roles, f"Feature {merged_id} merged; no feature is ready."[:80],
                             f"Feature '{merged_id}' was merged but no pending feature has all its "
-                            f"dependencies merged. Check `swarm plan status`.{extra}")
+                            f"dependencies merged. Check `swarm-kura plan status`.{extra}")
             return f"'{merged_id}' merged; no feature ready"
         task = nxt["id"]
         # Same gate as a hand-written specifier -> coder handoff (approval, hash,

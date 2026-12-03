@@ -207,7 +207,7 @@ def ensure_descends(path, branch, base, role="coder", force=False):
     not be brought to the base safely and `message` says what blocks it: the
     work is never destroyed to make the check pass.
 
-    `force` is the explicit human command (`swarm plan rebase`): the branch is
+    `force` is the explicit human command (`swarm-kura plan rebase`): the branch is
     reset onto the base even when its content differs from the base, and the
     commits that are dropped are kept in a backup ref.
     """

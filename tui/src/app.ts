@@ -4,8 +4,10 @@ import { moveSelection } from "./selection.ts";
 import { isDisabledMenuItem, menuItems, moveMenuFocus } from "./menu.ts";
 import { agentState, isAnimatedMarker } from "./status.ts";
 import { child } from "./logger.ts";
-import { findAgentForCwd } from "./herdr.ts";
+import { findAgentForRole } from "./herdr.ts";
+import { historyViewLines, type HistoryEntry } from "./history.ts";
 import { notifyBlocked, notifyFinished } from "./sound.ts";
+import { alertNeedsHuman } from "./notifications.ts";
 
 const log = child("app");
 
@@ -25,6 +27,37 @@ export const STARTUP_TIMEOUT_MS = 120_000;
 
 const FOCUS_ORDER: FocusTarget[] = ["agents", "detail", "menu"];
 
+/** Repeat the "needs you" alert this often while an agent stays blocked
+ * (SWARMTUI_REMIND_MS; 0 alerts only once). */
+export const DEFAULT_REMIND_MS = 120_000;
+
+/** Failed herdr queries in a row during which the last answer is kept, so a
+ * slow `herdr agent list` does not blank every status for a poll. */
+export const HERDR_STALE_POLLS = 3;
+
+/** How the operator is told about an agent. Injected so tests can see it. */
+export interface Alerts {
+  needsHuman(role: string): void;
+  finished(role: string): void;
+}
+
+export const defaultAlerts: Alerts = {
+  needsHuman(role) {
+    alertNeedsHuman(role);
+    notifyBlocked(role);
+  },
+  finished(role) {
+    notifyFinished(role);
+  },
+};
+
+function remindMs(env: NodeJS.ProcessEnv = process.env): number {
+  const raw = env.SWARMTUI_REMIND_MS;
+  if (raw === undefined || raw.trim() === "") return DEFAULT_REMIND_MS;
+  const n = Number(raw);
+  return Number.isFinite(n) && n >= 0 ? n : DEFAULT_REMIND_MS;
+}
+
 export interface TuiIO {
   readRoles(): Role[];
   readSnapshot(role: Role): HandoffSnapshot;
@@ -36,13 +69,24 @@ export interface TuiIO {
   /** Hand the terminal to the role's own herdr terminal until the human detaches. */
   attach(target: AttachTarget, socket: string): Promise<AttachResult>;
   sessionExists(session: string): Promise<boolean>;
-  queryHerdrAgents(): Promise<HerdrAgent[]>;
+  /** null when herdr could not be queried (as opposed to "no agents"). */
+  queryHerdrAgents(): Promise<HerdrAgent[] | null>;
   log(event: string, fields: Record<string, string | number | boolean | null>): void;
   restore(): void;
   quit(): void;
   /** Stop every agent, the scheduler and the swarm's herdr session. */
   stopSwarm(): Promise<void>;
+  /** Ask the scheduler to launch a parked (or failed) role, resuming its session. */
+  requestWake(role: string): void;
+  /** Every delivered handoff with its summary, oldest first. */
+  readHistory(): HistoryEntry[];
+  /** The role's screen when it last finished a turn, or null. */
+  readLastAnswer(role: string): string | null;
 }
+
+/** Give up waiting for a woken role this long after asking, and open its
+ * shell instead so the human can resume it by hand. */
+export const WAKE_TIMEOUT_MS = 30_000;
 
 export class App {
   roles: Role[] = [];
@@ -75,9 +119,22 @@ export class App {
   private lastView: AppView = "dashboard";
   private lastHerdrStatus: Map<string, HerdrStatus> = new Map();
   private herdrAgents: HerdrAgent[] = [];
+  private herdrFailures = 0;
+  /** A parked role that Enter asked to wake; its terminal opens once it runs. */
+  waking: { role: string; since: number } | null = null;
+  history: HistoryEntry[] = [];
+  lastAnswers: Record<string, string | null> = {};
+  /** The full history of one role, opened with `h`; null when closed. */
+  historyView: { role: string; scroll: number } | null = null;
+  /** role -> when the operator was last alerted that it needs them. */
+  private lastAlertAt: Map<string, number> = new Map();
+  alerts: Alerts;
+  remindMs: number;
 
-  constructor(io: TuiIO) {
+  constructor(io: TuiIO, alerts: Alerts = defaultAlerts, remind = remindMs()) {
     this.io = io;
+    this.alerts = alerts;
+    this.remindMs = remind;
   }
 
   start(): void {
@@ -105,12 +162,79 @@ export class App {
     this.refreshAgentStates(lifecycles);
     this.updateStarting(lifecycles);
     this.detectHerdrTransitions();
+    this.alertWaitingAgents();
+    this.openWokenRole();
+    this.refreshHistory();
+  }
+
+  private refreshHistory(): void {
+    try {
+      this.history = this.io.readHistory();
+      const answers: Record<string, string | null> = {};
+      for (const role of this.roles) answers[role.role] = this.io.readLastAnswer(role.role);
+      this.lastAnswers = answers;
+    } catch (err) {
+      log.warn({ event: "history_refresh_failed", err }, "history refresh failed");
+    }
+  }
+
+  /** Lines of the open history view (empty when closed). */
+  historyLines(): string[] {
+    if (!this.historyView) return [];
+    const role = this.historyView.role;
+    return historyViewLines(role, this.history, this.lastAnswers[role] ?? null);
+  }
+
+  private scrollHistory(key: Key): void {
+    const view = this.historyView;
+    if (!view) return;
+    const page = Math.max(1, this.io.terminalSize().rows - 8);
+    const max = Math.max(0, this.historyLines().length - page);
+    switch (key) {
+      case "down":
+      case "j":
+        view.scroll = Math.min(max, view.scroll + 1);
+        break;
+      case "up":
+      case "k":
+        view.scroll = Math.max(0, view.scroll - 1);
+        break;
+      case "end":
+      case "G":
+        view.scroll = max;
+        break;
+      case "home":
+      case "g":
+        view.scroll = 0;
+        break;
+      default:
+        break;
+    }
+  }
+
+  /** Once the role Enter woke is running (or waking took too long), open it. */
+  private openWokenRole(): void {
+    if (!this.waking || this.view !== "dashboard") return;
+    const index = this.agents.findIndex((a) => a.role === this.waking?.role);
+    const agent = this.agents[index];
+    if (!agent) {
+      this.waking = null;
+      return;
+    }
+    const timedOut = this.now() - this.waking.since >= WAKE_TIMEOUT_MS;
+    if (agent.lifecycle !== "running" && !timedOut) return;
+    if (timedOut && agent.lifecycle !== "running") {
+      this.attachError = `${agent.role} did not start; opening its shell to resume it by hand`;
+    }
+    this.waking = null;
+    this.selection = index;
+    void this.attachSelected(true);
   }
 
   private refreshAgentStates(lifecycles: Record<string, Lifecycle>): void {
     this.agents = this.roles.map((role, index) => {
       const snapshot = this.io.readSnapshot(role);
-      const herdrAgent = findAgentForCwd(this.herdrAgents, role.worktreePath);
+      const herdrAgent = findAgentForRole(this.herdrAgents, role);
       return agentState(
         role,
         snapshot,
@@ -148,21 +272,41 @@ export class App {
     }
   }
 
+  /** A working agent that went quiet finished something: a soft sound. */
   private detectHerdrTransitions(): void {
     for (const agent of this.agents) {
       const prev = this.lastHerdrStatus.get(agent.role) ?? null;
       const curr = agent.herdrStatus ?? null;
       if (prev === curr) continue;
       this.lastHerdrStatus.set(agent.role, curr);
-      if (prev === null || curr === null) continue;
-      if (prev === "working" && curr === "blocked") {
-        try { notifyBlocked(agent.role); } catch (err) {
+      if (prev === "working" && (curr === "idle" || curr === "done")) {
+        try { this.alerts.finished(agent.role); } catch (err) {
           log.warn({ event: "sound_failed", role: agent.role, err }, "sound dispatch failed");
         }
-      } else if (prev === "working" && (curr === "idle" || curr === "done")) {
-        try { notifyFinished(agent.role); } catch (err) {
-          log.warn({ event: "sound_failed", role: agent.role, err }, "sound dispatch failed");
-        }
+      }
+    }
+  }
+
+  /**
+   * An agent that needs the human is announced as soon as it is seen that
+   * way, whatever state it came from (a TUI that missed the "working" poll,
+   * or an agent that started on a permission prompt, used to stay silent),
+   * and again every `remindMs` while it keeps waiting.
+   */
+  private alertWaitingAgents(): void {
+    const now = this.now();
+    for (const agent of this.agents) {
+      if (agent.status !== "needs-human") {
+        this.lastAlertAt.delete(agent.role);
+        continue;
+      }
+      const last = this.lastAlertAt.get(agent.role);
+      const due = last === undefined || (this.remindMs > 0 && now - last >= this.remindMs);
+      if (!due) continue;
+      this.lastAlertAt.set(agent.role, now);
+      this.io.log("needs_human_alert", { role: agent.role, reminder: last !== undefined });
+      try { this.alerts.needsHuman(agent.role); } catch (err) {
+        log.warn({ event: "alert_failed", role: agent.role, err }, "alert dispatch failed");
       }
     }
   }
@@ -213,11 +357,18 @@ export class App {
   }
 
   private async refreshHerdrAndAgents(): Promise<void> {
+    let agents: HerdrAgent[] | null;
     try {
-      this.herdrAgents = await this.io.queryHerdrAgents();
+      agents = await this.io.queryHerdrAgents();
     } catch (err) {
       log.warn({ event: "herdr_query_failed", err }, "herdr query threw");
-      this.herdrAgents = [];
+      agents = null;
+    }
+    if (agents !== null) {
+      this.herdrAgents = agents;
+      this.herdrFailures = 0;
+    } else if (++this.herdrFailures > HERDR_STALE_POLLS) {
+      this.herdrAgents = []; // herdr is really gone: stop showing old states
     }
     this.refreshAgents();
   }
@@ -233,6 +384,11 @@ export class App {
     }
     if (this.helpOpen) {
       if (key === "quit" || key === "esc" || key === "?") this.helpOpen = false;
+      return;
+    }
+    if (this.historyView && this.mode !== "prefix") {
+      if (key === "quit" || key === "esc" || key === "h") this.historyView = null;
+      else this.scrollHistory(key);
       return;
     }
     if (this.mode === "prefix") {
@@ -282,6 +438,14 @@ export class App {
       case "esc":
         this.attachError = null;
         break;
+      case "h": {
+        const agent = this.agents[this.selection];
+        if (agent) {
+          this.refreshHistory();
+          this.historyView = { role: agent.role, scroll: 0 };
+        }
+        break;
+      }
       default:
         break;
     }
@@ -313,16 +477,29 @@ export class App {
     }
   }
 
-  async attachSelected(): Promise<void> {
+  /**
+   * Open the selected role's terminal. A parked or failed role is woken
+   * first (its session resumed by the scheduler) and opened once it runs;
+   * Enter again while it wakes, or `force`, opens its shell right away, where
+   * the human can resume the agent by hand when a launch went wrong.
+   */
+  async attachSelected(force = false): Promise<void> {
     const agent = this.agents[this.selection];
     if (!agent) {
       log.warn({ event: "attach_no_agent", selection: this.selection }, "no agent at selection");
       return;
     }
-    this.attachError = null;
-    // Every role is attachable, whatever its lifecycle: a parked or failed
-    // role's pane is its shell, where the human resumes the agent by hand
-    // when a handoff or a launch went wrong.
+    const asleep = agent.lifecycle === "parked" || agent.lifecycle === "failed";
+    const alreadyWaking = this.waking?.role === agent.role;
+    if (asleep && !force && !alreadyWaking) {
+      this.waking = { role: agent.role, since: this.now() };
+      this.io.requestWake(agent.role);
+      this.io.log("wake_request", { role: agent.role, lifecycle: agent.lifecycle });
+      this.hint = `waking ${agent.role}… its terminal opens when it is up (Enter again: open its shell now)`;
+      return;
+    }
+    if (alreadyWaking) this.waking = null;
+    if (!force) this.attachError = null;
     log.info(
       { event: "attach_start", role: agent.role, workspaceId: agent.workspaceId, paneId: agent.paneId, socket: this.io.socketPath() },
       "attaching",

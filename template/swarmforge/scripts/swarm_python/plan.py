@@ -7,7 +7,7 @@ the shared git common dir):
     plan.json            machine state: statuses, dependencies, acceptance
     general.md           overview every feature shares (about 400 lines max)
     decisions.md         record of the questions settled in the interview
-    features/<id>.md     one slice per feature (about 400 lines max)
+    features/NN-<id>.md  one slice per feature, numbered in reading order (about 400 lines max)
 
 The ~400 line figure is a guide for sizing CODE, never a hard limit and never
 a reason to thin out a specification: every size check in this module only
@@ -35,7 +35,7 @@ FEATURE_STATUSES = ("pending", "coding", "review", "arch", "awaiting_merge", "me
 IN_PROGRESS = ("coding", "review", "arch", "awaiting_merge")
 
 # Legal feature status moves. The swarm drives most of them from handoffs;
-# the human CLI (`swarm plan set-status`) is checked against the same table.
+# the human CLI (`swarm-kura plan set-status`) is checked against the same table.
 # `pending` is reachable from `coding` only as a manual/rollback reset;
 # `awaiting_merge -> coding` is the human sending a reviewed feature back.
 TRANSITIONS = {
@@ -60,7 +60,7 @@ STRING_RUNTIME_FIELDS = (
 )
 # Plan-level delivery settings. They decide HOW finished work is delivered, not
 # WHAT is built, so editing them never invalidates the approval (see content_hash).
-DELIVERY_PLAN_FIELDS = ("base_branch", "auto_publish", "auto_next", "flow_version")
+DELIVERY_PLAN_FIELDS = ("base_branch", "auto_publish", "auto_next", "flow_version", "language")
 # Version of the delivery flow that has processed this plan (see migrate_flow).
 FLOW_VERSION = 1
 BASE_BRANCH_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/-]{0,99}")
@@ -89,11 +89,11 @@ MIN_ANSWER_ALNUM = 3
 # How a stuck author gets out of a failed interview/section check.
 RECOVERY = (
     "To fix an existing plan: write decisions.md with at least {needed} entries, each `## D<n>: <question>` "
-    "plus a real `Decision: <answer>` line; make sure every features/<id>.md has non-empty "
+    "plus a real `Decision: <answer>` line; make sure every features/NN-<id>.md has non-empty "
     "'## Behavior', '## Edge cases', '## Acceptance examples', '## Out of scope' and '## Files' sections; "
-    "then ask the user to run `swarm plan approve` again."
+    "then ask the user to run `swarm-kura plan approve` again."
 )
-# Sections every features/<id>.md must contain, non-empty. Size is never
+# Sections every features/NN-<id>.md must contain, non-empty. Size is never
 # checked here: short features must not mean thin specs.
 REQUIRED_FEATURE_SECTIONS = ("Behavior", "Edge cases", "Acceptance examples", "Out of scope", "Files")
 
@@ -202,8 +202,70 @@ def plan_path(plan_dir):
     return Path(plan_dir) / "plan.json"
 
 
+def feature_prefix(position, total):
+    """Reading-order prefix of the position-th feature (1-based): 01, 02...;
+    wider only when a plan has 100 features or more."""
+    return str(position).zfill(max(2, len(str(total))))
+
+
+def expected_feature_name(position, total, feature_id):
+    return f"{feature_prefix(position, total)}-{feature_id}.md"
+
+
 def feature_file(plan_dir, feature_id):
-    return Path(plan_dir) / "features" / f"{feature_id}.md"
+    """The slice of a feature: `features/NN-<id>.md`, numbered in reading
+    order. A plan written before numbering keeps its `features/<id>.md`."""
+    feats = Path(plan_dir) / "features"
+    pattern = re.compile(r"\d+-" + re.escape(feature_id) + r"\.md")
+    try:
+        numbered = sorted(p for p in feats.iterdir() if pattern.fullmatch(p.name))
+    except OSError:
+        numbered = []
+    if numbered:
+        return numbered[0]
+    return feats / f"{feature_id}.md"
+
+
+def order_errors(features):
+    """A feature listed before one of its dependencies is read (and handed
+    over) before what it builds on: the list must follow the dependencies."""
+    errors = []
+    position = {f.get("id"): i for i, f in enumerate(features)
+                if isinstance(f, dict) and isinstance(f.get("id"), str)}
+    for i, f in enumerate(features):
+        if not isinstance(f, dict) or _valid_deps(f) is None:
+            continue
+        later = [d for d in f["depends_on"] if position.get(d, -1) > i]
+        if later:
+            errors.append(
+                f"Feature {f.get('id')} is listed before {', '.join(later)}, which it depends on: "
+                f"list features in the order they are built (dependencies first), "
+                f"or run `swarm-kura plan renumber`.")
+    return errors
+
+
+def dependency_order(features):
+    """The features reordered so each comes after its dependencies, keeping
+    the current order wherever the dependencies allow it (stable). Raises
+    PlanError on a cycle or an unknown dependency."""
+    ids = [f["id"] for f in features]
+    by_id = {f["id"]: f for f in features}
+    placed, out = set(), []
+    while len(out) < len(features):
+        for fid in ids:
+            if fid in placed:
+                continue
+            deps = _valid_deps(by_id[fid]) or []
+            unknown = [d for d in deps if d not in by_id]
+            if unknown:
+                raise PlanError(f"Feature {fid} depends on unknown feature '{unknown[0]}'.")
+            if all(d in placed for d in deps):
+                placed.add(fid)
+                out.append(by_id[fid])
+                break
+        else:
+            raise PlanError("Dependency cycle: the features cannot be ordered.")
+    return out
 
 
 # --- load / save ----------------------------------------------------------
@@ -259,6 +321,73 @@ def save(plan_dir, plan):
             tmp.unlink()
         except OSError:
             pass
+
+
+# --- reading order --------------------------------------------------------------
+
+ORDER_START = "<!-- swarm:reading-order -->"
+ORDER_END = "<!-- /swarm:reading-order -->"
+
+
+def reading_order_block(plan):
+    """The generated "reading order" section of general.md."""
+    features = _features(plan)
+    spanish = str(plan.get("language", "")).lower().startswith("es")
+    heading = "## Orden de lectura" if spanish else "## Reading order"
+    lines = [ORDER_START, heading, ""]
+    for i, f in enumerate(features, 1):
+        deps = ", ".join(f.get("depends_on") or [])
+        after = (f" (después de: {deps})" if spanish else f" (after: {deps})") if deps else ""
+        lines.append(f"{i}. `{expected_feature_name(i, len(features), f['id'])}`: "
+                     f"{f.get('title', f['id'])}{after}")
+    lines.append(ORDER_END)
+    return "\n".join(lines)
+
+
+def write_reading_order(plan_dir, plan):
+    """Replace (or append) the generated block in general.md."""
+    general = Path(plan_dir) / (plan.get("general_file") or "general.md")
+    if not general.is_file():
+        return False
+    text = general.read_text(encoding="utf-8")
+    block = reading_order_block(plan)
+    start, end = text.find(ORDER_START), text.find(ORDER_END)
+    if start != -1 and end > start:
+        text = text[:start] + block + text[end + len(ORDER_END):]
+    else:
+        text = text.rstrip() + "\n\n" + block + "\n"
+    general.write_text(text, encoding="utf-8")
+    return True
+
+
+def renumber(plan_dir):
+    """Put the features in dependency order and name each slice
+    `NN-<id>.md` after its place. Returns [(old name, new name)] of the
+    files renamed. The content changes, so an approved plan needs a new
+    approval afterwards."""
+    with plan_lock(plan_dir):
+        plan = load(plan_dir)
+        features = _features(plan)
+        ordered = dependency_order(features)
+        plan["features"] = ordered
+        total = len(ordered)
+        moves = []
+        for i, f in enumerate(ordered, 1):
+            src = feature_file(plan_dir, f["id"])
+            dst = src.with_name(expected_feature_name(i, total, f["id"]))
+            if src.is_file() and src.name != dst.name:
+                moves.append((src, dst))
+        # Two steps, so a file never lands on a name another one still holds.
+        staged = []
+        for src, dst in moves:
+            tmp = src.with_name(f".renumber-{uuid.uuid4().hex[:8]}-{dst.name}")
+            src.rename(tmp)
+            staged.append((src, tmp, dst))
+        for _src, tmp, dst in staged:
+            tmp.rename(dst)
+        save(plan_dir, plan)
+        write_reading_order(plan_dir, plan)
+        return [(src.name, dst.name) for src, _tmp, dst in staged]
 
 
 # --- locking ----------------------------------------------------------------
@@ -384,6 +513,9 @@ def validate(plan, plan_dir, interview=True):
         errors.append(
             "Plan field 'base_branch' is not a safe branch name (no 'swarm/' prefix, '..', "
             "whitespace, leading '-' or unusual characters).")
+    if "language" in plan and not (
+            isinstance(plan["language"], str) and re.fullmatch(r"[A-Za-z]{2,3}([-_][A-Za-z0-9]{2,8})?", plan["language"])):
+        errors.append("Plan field 'language' must be a language code such as 'es' or 'en'.")
     if "max_review_rounds" in plan:
         cap = plan["max_review_rounds"]
         if isinstance(cap, bool) or not isinstance(cap, int) or cap < 1:
@@ -459,9 +591,15 @@ def validate(plan, plan_dir, interview=True):
             )
         if isinstance(fid, str) and ID_RE.fullmatch(fid):
             md = feature_file(plan_dir, fid)
+            expected = expected_feature_name(index + 1, len(features), fid)
             if not md.is_file():
-                errors.append(f"Feature {label} is missing its file {md}.")
+                errors.append(
+                    f"Feature {label} is missing its file {Path(plan_dir) / 'features' / expected}.")
             else:
+                if interview and md.name != expected:
+                    errors.append(
+                        f"Feature file {md.name} must be named {expected} (its place in the "
+                        f"reading order): rename it, or run `swarm-kura plan renumber`.")
                 if interview:
                     errors.extend(feature_section_errors(md, min_decisions(plan)))
                 if _line_count(md) > MD_LINES_WARN:
@@ -480,6 +618,8 @@ def validate(plan, plan_dir, interview=True):
     cycle = _find_cycle([f for f in features if isinstance(f, dict)])
     if cycle:
         errors.append("Dependency cycle: " + " -> ".join(cycle) + ".")
+    elif interview:
+        errors.extend(order_errors(features))
 
     general = plan.get("general_file")
     if isinstance(general, str) and general:
@@ -776,6 +916,9 @@ def slice_for(plan, feature_id, plan_dir):
         "--- General overview ---",
         read(Path(plan_dir) / plan.get("general_file", "general.md")),
         "",
+        f"Language for commit messages, handoff summaries and the PR description: "
+        f"{plan.get('language') or 'the language the user writes in'}.",
+        "",
         f"--- Your feature ({position} of {len(features)}): {feature['id']} - {feature.get('title', '')} ---",
         f"Summary: {feature.get('summary', '')}",
         "",
@@ -828,7 +971,7 @@ def coder_context(task, plan_dir=None, role=None):
 # HARDENING, NOT A SECURITY BOUNDARY: an agent running as the same OS user can
 # still edit ~/.swarmforge/approvals. The goal is only to stop an approved plan
 # from silently changing underneath the human (an agent editing plan.json or a
-# feature file after `swarm plan approve`). Status fields are excluded so the
+# feature file after `swarm-kura plan approve`). Status fields are excluded so the
 # CLI / handoff transitions never invalidate the approval.
 
 def approvals_dir():
@@ -954,7 +1097,7 @@ def approval_errors(plan_dir):
     except (OSError, ValueError, AttributeError):
         return [
             "No recorded approval found for this plan; ask the user to run "
-            "`swarm plan approve` again."
+            "`swarm-kura plan approve` again."
         ]
     try:
         current = content_hash(plan_dir)
@@ -963,7 +1106,7 @@ def approval_errors(plan_dir):
     if recorded != current:
         return [
             "plan content changed since approval; ask the user to run "
-            "`swarm plan approve` again"
+            "`swarm-kura plan approve` again"
         ]
     return []
 
@@ -1068,7 +1211,7 @@ def reopen_feature(plan_dir, feature_id):
 
     The delivery state of the previous attempt (PR, final commit, review
     rounds, base) is dropped, because the work starts again from a new base.
-    Used by `swarm plan rebase`, the supported recovery path when a feature
+    Used by `swarm-kura plan rebase`, the supported recovery path when a feature
     got stuck (a stale base, a PR that cannot be published, a feature that
     has to be redone)."""
     with plan_lock(plan_dir):
@@ -1532,8 +1675,8 @@ def check_specifier_to_coder(plan_dir, task):
     if not exists(plan_dir):
         return [
             f"No feature plan found at {plan_path(plan_dir)}. Create the plan "
-            "(plan.json, general.md, decisions.md, features/<id>.md), run `swarm plan validate`, "
-            "and ask the user to run `swarm plan approve` before handing work to the coder."
+            "(plan.json, general.md, decisions.md, features/NN-<id>.md), run `swarm-kura plan validate`, "
+            "and ask the user to run `swarm-kura plan approve` before handing work to the coder."
         ]
     try:
         plan = load(plan_dir)
@@ -1543,7 +1686,7 @@ def check_specifier_to_coder(plan_dir, task):
         return ["The feature plan is complete: every feature is merged. There is nothing left to hand off."]
     if plan.get("status") != "approved":
         return [
-            "The feature plan is not approved. Ask the user to run `swarm plan approve`; "
+            "The feature plan is not approved. Ask the user to run `swarm-kura plan approve`; "
             "you cannot approve it yourself."
         ]
     # An approved plan may have been edited into an invalid state since.

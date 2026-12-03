@@ -30,6 +30,7 @@ from swarm_python.git_ops import (
     ensure_runtime_git_excludes,
 )
 from swarm_python.herdr_ops import (
+    ensure_herdr_integrations,
     ensure_session_server,
     is_session_running,
     workspace_close,
@@ -199,6 +200,13 @@ def run_main(root: str, open_tui: bool = True):
 
     roles = parse_config(ctx)
     check_backends(roles)
+    for target, outcome in ensure_herdr_integrations({r.agent for r in roles}):
+        if outcome == "installed":
+            print(f"{GREEN}Integración de herdr instalada para {target}: su estado (trabajando, "
+                  f"esperando, bloqueado) se detecta sin leer la pantalla.{RESET}")
+        else:
+            print(f"{YELLOW}No se pudo instalar la integración de herdr para {target} ({outcome}); "
+                  f"su estado se detecta leyendo la pantalla.{RESET}")
 
     stop_handoff_daemon(ctx)
     kill_existing_workspaces(ctx, roles)
@@ -243,7 +251,7 @@ def run_main(root: str, open_tui: bool = True):
 
     if open_tui:
         # The TUI holds the user until the specifier is ready, and quitting
-        # it runs `./swarm stop`, so this one command covers the whole run.
+        # it runs `swarm-kura stop`, so this one command covers the whole run.
         run_tui(str(ctx.working_dir))
         return
 
@@ -259,7 +267,7 @@ def run_main(root: str, open_tui: bool = True):
           f"the swarm is running.{RESET}")
     print(f"{GREEN}Tip: View or attach with 'herdr session attach "
           f"{ctx.herdr_session}' if needed.{RESET}")
-    print(f"{GREEN}Tip: Stop everything with './swarm stop'.{RESET}")
+    print(f"{GREEN}Tip: Stop everything with 'swarm-kura stop'.{RESET}")
 
 
 def stop_swarm(root: str):

@@ -194,7 +194,7 @@ class SchedulerTest(unittest.TestCase):
         self.s.tick(self.state)
         self.assertEqual(self.state["coder"]["status"], "running")
 
-    def test_specifier_is_only_parked_after_it_forwarded_work(self):
+    def test_specifier_is_parked_quickly_once_it_forwarded_work(self):
         self.s.tick(self.state)
         self.clock.now += 30
         self.idle("specifier")
@@ -209,6 +209,94 @@ class SchedulerTest(unittest.TestCase):
         self.clock.now += sched.PARK_GRACE_S + 1
         self.s.tick(self.state)
         self.assertEqual(self.state["specifier"]["status"], "parked")
+
+    def test_a_quiet_specifier_is_parked_after_two_minutes(self):
+        self.assertEqual(sched.SPECIFIER_IDLE_S, 120)
+        self.s.tick(self.state)
+        self.clock.now += 30
+        self.idle("specifier")
+        self.s.tick(self.state)  # starts the idle clock
+        self.clock.now += sched.SPECIFIER_IDLE_S - 1
+        self.s.tick(self.state)
+        self.assertEqual(self.state["specifier"]["status"], "running")
+        self.clock.now += 2
+        self.s.tick(self.state)
+        self.assertEqual(self.state["specifier"]["status"], "parked")
+        self.assertEqual(self.herdr.stopped, [self.row("specifier").pane_id])
+
+    def test_a_specifier_talking_to_the_human_is_not_parked(self):
+        self.s.tick(self.state)
+        self.clock.now += 30
+        for _ in range(10):
+            self.herdr.status[self.row("specifier").pane_id] = "working"
+            self.s.tick(self.state)
+            self.clock.now += 60
+        self.assertEqual(self.state["specifier"]["status"], "running")
+
+    def test_the_last_screen_is_saved_when_a_role_finishes_its_turn(self):
+        last = Path(self.tmp.name) / "last"
+        self.s.last_dir = last
+        screens = {"w1:p1": "\n● Listo: el plan tiene 3 features.\n\n╭────╮\n│ >  │\n╰────╯\n\n"}
+        self.herdr.read = lambda pane: screens[pane]
+        self.s.tick(self.state)
+        self.assertFalse(last.exists())  # still working
+        self.clock.now += 30
+        self.idle("specifier")
+        self.s.tick(self.state)
+        self.assertEqual((last / "specifier.txt").read_text(), "● Listo: el plan tiene 3 features.\n")
+
+    def test_a_failing_screen_read_never_breaks_the_tick(self):
+        self.s.last_dir = Path(self.tmp.name) / "last"
+
+        def boom(pane):
+            raise RuntimeError("herdr down")
+        self.herdr.read = boom
+        self.s.tick(self.state)
+        self.clock.now += 30
+        self.idle("specifier")
+        self.s.tick(self.state)
+        self.assertEqual(self.state["specifier"]["status"], "running")
+        self.assertTrue(any(p[0] == "last-screen-error" for p in self.logs))
+
+    def test_last_answer_keeps_the_tail_and_drops_prompt_borders(self):
+        screen = "\n".join(f"line {i}" for i in range(300)) + "\n─────\n❯ \n\n"
+        text = sched.last_answer(screen)
+        self.assertEqual(text.splitlines()[-1], "line 299")
+        self.assertEqual(len(text.splitlines()), sched.LAST_ANSWER_LINES)
+
+    def test_a_wake_request_launches_a_parked_role_once(self):
+        wake = Path(self.tmp.name) / "wake"
+        wake.mkdir()
+        self.s.wake_dir = wake
+        self.state["specifier"]["status"] = "parked"
+        (wake / "architect").write_text("")
+        self.s.tick(self.state)
+        self.assertEqual([r for r, _ in self.launches], ["architect"])
+        self.assertEqual(self.state["architect"]["status"], "running")
+        self.assertFalse((wake / "architect").exists())
+        self.s.tick(self.state)
+        self.assertEqual(len(self.launches), 1)
+
+    def test_a_wake_request_retries_a_failed_role(self):
+        wake = Path(self.tmp.name) / "wake"
+        wake.mkdir()
+        self.s.wake_dir = wake
+        self.state["specifier"]["status"] = "parked"
+        self.state["coder"]["status"] = "failed"
+        self.state["coder"]["fast_exits"] = sched.MAX_FAST_EXITS
+        (wake / "coder").write_text("")
+        self.s.tick(self.state)
+        self.assertEqual(self.state["coder"]["status"], "running")
+
+    def test_a_wake_request_for_a_running_role_is_dropped(self):
+        wake = Path(self.tmp.name) / "wake"
+        wake.mkdir()
+        self.s.wake_dir = wake
+        self.s.tick(self.state)
+        (wake / "specifier").write_text("")
+        self.s.tick(self.state)
+        self.assertEqual(len(self.launches), 1)
+        self.assertFalse((wake / "specifier").exists())
 
     def test_agent_that_exits_on_its_own_is_parked(self):
         self.s.tick(self.state)
@@ -1168,6 +1256,53 @@ class DeliveryTest(unittest.TestCase):
             self.assertEqual(sent, [("specifier", "login")])
             self.assertTrue((root / "coder/.swarmforge/handoffs/inbox/new/m.handoff").exists())
 
+
+    def test_the_local_acceptance_suite_travels_with_the_handoff(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            roles = {
+                name: {"worktree-path": str(root / name), "pane-id": f"{name}:p1"}
+                for name in ("coder", "reviewer")
+            }
+            suite = root / "coder" / ".swarmforge" / "acceptance" / "features"
+            suite.mkdir(parents=True)
+            (suite / "login.feature").write_text("Feature: login\n", encoding="utf-8")
+            outbox = root / "coder" / ".swarmforge" / "handoffs" / "outbox"
+            outbox.mkdir(parents=True)
+            msg = outbox / "m.handoff"
+            msg.write_text("to: reviewer\ntask: login\n\nbody\n", encoding="utf-8")
+            original = handoffd.notify
+            handoffd.notify = lambda session, pane: None
+            try:
+                handoffd.deliver(roles, "s", "coder", msg, root / "log", root / "daemon")
+            finally:
+                handoffd.notify = original
+            copied = root / "reviewer" / ".swarmforge" / "acceptance" / "features" / "login.feature"
+            self.assertEqual(copied.read_text(encoding="utf-8"), "Feature: login\n")
+
+    def test_every_delivery_is_recorded_and_a_broken_record_never_blocks_it(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            roles = {n: {"worktree-path": str(root / n), "pane-id": f"{n}:p1"} for n in ("coder", "reviewer")}
+            outbox = root / "coder" / ".swarmforge" / "handoffs" / "outbox"
+            outbox.mkdir(parents=True)
+            recorded = []
+
+            def broken(*args):
+                recorded.append(args)
+                raise OSError("disk full")
+            original = handoffd.notify
+            handoffd.notify = lambda session, pane: None
+            try:
+                msg = outbox / "m.handoff"
+                msg.write_text("to: reviewer\ntype: git_handoff\ntask: login\n\n## Cambios\n- a\n", encoding="utf-8")
+                handoffd.deliver(roles, "s", "coder", msg, root / "log", root / "daemon", record=broken)
+            finally:
+                handoffd.notify = original
+            self.assertEqual(recorded[0][0], "coder")
+            self.assertEqual(recorded[0][2], ["reviewer"])
+            self.assertIn("## Cambios", recorded[0][3])
+            self.assertTrue((root / "reviewer/.swarmforge/handoffs/inbox/new/m.handoff").exists())
 
 if __name__ == "__main__":
     unittest.main()

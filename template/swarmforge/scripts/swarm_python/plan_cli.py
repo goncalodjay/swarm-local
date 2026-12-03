@@ -1,4 +1,4 @@
-"""`swarm plan ...`: human-facing commands over the feature plan.
+"""`swarm-kura plan ...`: human-facing commands over the feature plan.
 
 Output of `validate` is read by the specifier agent too, so it stays in
 English; the other subcommands print Spanish text for the human.
@@ -11,11 +11,13 @@ from . import plan_flow
 from .handoff.timefmt import now_iso
 
 USAGE = """\
-Uso: swarm plan <comando>
+Uso: swarm-kura plan <comando>
 
   validate                      valida el plan (errores y advertencias)
   show                          muestra el plan y el contexto de cada feature
-  status                        muestra el estado de cada feature
+  status                        muestra el estado de cada feature, en orden
+  renumber                      ordena las features por dependencias y numera sus
+                                archivos (features/01-<id>.md, 02-...) en orden de lectura
   approve                       aprueba el plan (solo lo puede hacer una persona)
   publish <id>                  (re)publica una feature terminada: sube el commit y abre el PR
   sync                          detecta PRs mergeados, sincroniza y despacha la siguiente feature
@@ -73,9 +75,11 @@ def cmd_show(plan_dir):
         return 1
     _out(f"Plan: {plan.get('title', '')} ({plan.get('status', '?')})")
     _out(_decisions_line(plan, plan_dir))
-    for f in plan.get("features", []):
+    features = plan.get("features", [])
+    for i, f in enumerate(features, 1):
         _out("")
-        _out(f"[{f.get('status', '?')}] {f.get('id', '?')} - {f.get('title', '')}")
+        _out(f"{planlib.feature_prefix(i, len(features))}. [{f.get('status', '?')}] "
+             f"{f.get('id', '?')} - {f.get('title', '')}")
         _out(f"  Resumen: {f.get('summary', '')}")
         _out(f"  Depende de: {', '.join(f.get('depends_on', [])) or '-'}")
         _out(f"  Lineas estimadas: {f.get('est_lines', '?')}")
@@ -92,16 +96,40 @@ def cmd_status(plan_dir):
     if plan.get("base_branch"):
         _out(f"Rama base: {plan['base_branch']}")
     _out(_decisions_line(plan, plan_dir))
-    for f in plan.get("features", []):
-        _out(f"  {f.get('status', '?'):<15} {f.get('id', '?')}")
+    features = plan.get("features", [])
+    for i, f in enumerate(features, 1):
+        _out(f"  {planlib.feature_prefix(i, len(features))}. {f.get('status', '?'):<15} {f.get('id', '?')}")
         if f.get("base_commit"):
             _out(f"      commit base: {f['base_commit'][:10]}")
         if f.get("final_commit"):
             _out(f"      commit final: {f['final_commit'][:10]}")
         if f.get("pr_url"):
             _out(f"      PR: {f['pr_url']}")
+        metrics = f.get("metrics") if isinstance(f.get("metrics"), dict) else None
+        if metrics and "prod_lines" in metrics:
+            outside = metrics.get("outside_allowed") or []
+            _out(f"      lineas de produccion: ~{metrics['prod_lines']} (guia ~{planlib.LINE_GUIDE})"
+                 f"; fuera de allowed_paths: {len(outside)}"
+                 f"; rondas de review: {f.get('review_rounds', 0)}"
+                 f"{'; escalada al architect' if f.get('escalated') else ''}")
     nxt = planlib.next_ready_feature(plan)
     _out(f"Proxima feature lista: {nxt['id'] if nxt else 'ninguna'}")
+    return 0
+
+
+def cmd_renumber(plan_dir):
+    if _load(plan_dir) is None:
+        return 1
+    try:
+        moved = planlib.renumber(plan_dir)
+    except planlib.PlanError as e:
+        _err(f"No se pudo ordenar el plan: {e}")
+        return 2
+    for old, new in moved:
+        _out(f"  {old} -> {new}")
+    _out(f"Plan ordenado: {len(moved)} archivo(s) renombrado(s); orden de lectura actualizado en general.md.")
+    if moved:
+        _out("Si el plan ya estaba aprobado, hay que aprobarlo de nuevo: swarm-kura plan approve")
     return 0
 
 
@@ -110,7 +138,7 @@ def cmd_approve(plan_dir, env):
         _err(
             "Solo una persona puede aprobar el plan: este comando no se puede "
             "ejecutar desde dentro de un agente (SWARMFORGE_ROLE esta definida). "
-            "Ejecuta `swarm plan approve` desde tu propia terminal."
+            "Ejecuta `swarm-kura plan approve` desde tu propia terminal."
         )
         return 3
     plan = _load(plan_dir)
@@ -232,6 +260,8 @@ def main(argv, plan_dir=None, env=None, flow=None):
         return cmd_show(plan_dir)
     if cmd == "status" and not rest:
         return cmd_status(plan_dir)
+    if cmd == "renumber" and not rest:
+        return cmd_renumber(plan_dir)
     if cmd == "approve" and not rest:
         return cmd_approve(plan_dir, env)
     if cmd == "publish" and len(rest) == 1:

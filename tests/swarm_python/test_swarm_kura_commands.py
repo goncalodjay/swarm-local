@@ -1,0 +1,78 @@
+"""The command the user has is `swarm-kura`: prompts and messages must
+recommend it, and it must work inside an agent's pane even on a machine
+that runs the swarm from a clone (no swarm-kura installed).
+
+Run from the repo root:  python3 -m unittest discover -s tests/swarm_python
+"""
+
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+TEMPLATE = Path(__file__).resolve().parents[2] / "template" / "swarmforge"
+SCRIPTS = TEMPLATE / "scripts"
+sys.path.insert(0, str(SCRIPTS))
+
+from swarm_python.launch import write_swarm_kura_fallback  # noqa: E402
+
+OLD_COMMAND = re.compile(r"(?<![\w/-])(?:\./)?swarm (plan|stop|tui)\b")
+
+
+class RecommendationTests(unittest.TestCase):
+    def test_no_prompt_or_message_recommends_the_old_command(self):
+        files = [p for p in TEMPLATE.rglob("*") if p.suffix in (".prompt", ".py") and "__pycache__" not in p.parts]
+        offenders = []
+        for path in files:
+            for n, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+                if OLD_COMMAND.search(line):
+                    offenders.append(f"{path.relative_to(TEMPLATE)}:{n}: {line.strip()}")
+        self.assertEqual(offenders, [])
+
+
+@unittest.skipIf(shutil.which("bash") is None or os.name == "nt", "needs a POSIX bash")
+class FallbackTests(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        tmp = Path(self._tmp.name)
+        self.project = tmp / "proj"
+        self.project.mkdir()
+        swarm = self.project / "swarm"
+        swarm.write_text('#!/usr/bin/env bash\necho "project swarm: $*"\n')
+        swarm.chmod(0o755)
+        self.bin = tmp / "bin" / "coder"
+        write_swarm_kura_fallback(self.bin, self.project)
+        self.system = os.pathsep.join(p for p in ("/usr/bin", "/bin") if Path(p).is_dir())
+
+    def run_kura(self, *args, extra_path=""):
+        path = os.pathsep.join(x for x in (str(self.bin), extra_path, self.system) if x)
+        return subprocess.run([str(self.bin / "swarm-kura"), *args], capture_output=True, text=True,
+                              env={"PATH": path, "HOME": self._tmp.name})
+
+    def test_without_an_installed_swarm_kura_it_uses_the_projects_swarm(self):
+        self.assertEqual(self.run_kura("plan", "status").stdout.strip(), "project swarm: plan status")
+        self.assertEqual(self.run_kura("stop").stdout.strip(), "project swarm: stop")
+        self.assertEqual(self.run_kura("start").stdout.strip(), "project swarm:")
+
+    def test_other_commands_say_what_is_missing(self):
+        result = self.run_kura("update")
+        self.assertEqual(result.returncode, 127)
+        self.assertIn("no está instalado", result.stderr)
+
+    def test_an_installed_swarm_kura_wins(self):
+        installed = Path(self._tmp.name) / "installed"
+        installed.mkdir()
+        real = installed / "swarm-kura"
+        real.write_text('#!/usr/bin/env bash\necho "real: $*"\n')
+        real.chmod(0o755)
+        result = self.run_kura("plan", "approve", extra_path=str(installed))
+        self.assertEqual(result.stdout.strip(), "real: plan approve")
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -7,6 +7,19 @@ const log = child("sound");
 
 export type HerdrSound = "none" | "done" | "request";
 
+/** The swarm's herdr session. Without it the notification goes to herdr's
+ * default session, which is not the one the swarm runs in, and is lost. */
+let herdrSession = "";
+
+export function setHerdrSession(session: string): void {
+  herdrSession = session;
+}
+
+export function notificationArgs(sound: HerdrSound, title: string, body: string, session = herdrSession): string[] {
+  const args = session ? ["--session", session] : [];
+  return [...args, "notification", "show", title, "--body", body, "--sound", sound];
+}
+
 export function playHerdrSound(sound: HerdrSound, title: string, body: string): void {
   if (sound === "none") return;
   if (process.env.SWARMTUI_SOUND === "0") {
@@ -25,7 +38,7 @@ export function playHerdrSound(sound: HerdrSound, title: string, body: string): 
   try {
     proc = spawn(
       "herdr",
-      ["notification", "show", title, "--body", body, "--sound", sound],
+      notificationArgs(sound, title, body),
       { stdio: ["ignore", "ignore", "pipe"], detached: true },
     );
   } catch (err) {

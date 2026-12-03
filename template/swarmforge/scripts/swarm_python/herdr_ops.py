@@ -113,5 +113,66 @@ def pane_foreground(session, pane_id):
         return None, None
 
 
+def pane_read(session, pane_id, lines=200):
+    """The pane's recent output as plain text ('' when herdr cannot say)."""
+    result = _run(session, "pane", "read", pane_id, "--source", "recent-unwrapped",
+                  "--lines", str(lines), "--format", "text")
+    return result.stdout if result.returncode == 0 else ""
+
+
 def pane_send_keys(session, pane_id, *keys):
     _run(session, "pane", "send-keys", pane_id, *keys)
+
+
+# --- agent integrations ---------------------------------------------------------
+#
+# Without its integration herdr guesses an agent's state from the screen, and
+# guesses wrong often enough that a role waiting for a permission never shows
+# as blocked (no icon, no sound) or never shows as idle (never parked). The
+# integration makes the agent report its state through hooks, so the swarm
+# installs it for every configured agent herdr supports. kiro-cli has none:
+# its state stays screen-detected.
+HERDR_INTEGRATIONS = {
+    "claude": "claude", "codex": "codex", "copilot": "copilot", "grok": "grok",
+    "hermes": "hermes", "opencode": "opencode", "pi": "pi",
+}
+
+
+def parse_integration_status(text):
+    """{target: status} from `herdr integration status` lines such as
+    `opencode: not installed (/path)` or `claude: current (v11) (/path)`."""
+    status = {}
+    for line in text.splitlines():
+        name, sep, rest = line.partition(":")
+        if not sep:
+            continue
+        name = name.split(" (")[0].strip()
+        status[name] = rest.strip().split(" (")[0].strip()
+    return status
+
+
+def ensure_herdr_integrations(agents, run=subprocess.run):
+    """Install (or update) herdr's integration for each configured agent that
+    has one. Returns [(agent, outcome)] for the ones it acted on; never
+    raises, since a missing integration only degrades status detection."""
+    targets = sorted({HERDR_INTEGRATIONS[a] for a in agents if a in HERDR_INTEGRATIONS})
+    if not targets:
+        return []
+    try:
+        listed = run(["herdr", "integration", "status"], capture_output=True, text=True,
+                     encoding="utf-8", errors="replace", timeout=15)
+    except (OSError, subprocess.SubprocessError):
+        return []
+    status = parse_integration_status(listed.stdout or "")
+    done = []
+    for target in targets:
+        if status.get(target, "").startswith("current"):
+            continue
+        try:
+            result = run(["herdr", "integration", "install", target], capture_output=True, text=True,
+                         encoding="utf-8", errors="replace", timeout=30)
+            done.append((target, "installed" if result.returncode == 0
+                         else f"failed: {(result.stderr or result.stdout).strip()[:200]}"))
+        except (OSError, subprocess.SubprocessError) as e:
+            done.append((target, f"failed: {e}"))
+    return done

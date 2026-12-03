@@ -155,8 +155,9 @@ class FlowCase(unittest.TestCase):
         plan.setdefault("flow_version", planlib.FLOW_VERSION)
         (self.plan_dir / "features").mkdir(parents=True, exist_ok=True)
         (self.plan_dir / "general.md").write_text("overview\n", encoding="utf-8")
-        for f in features:
-            (self.plan_dir / "features" / f"{f['id']}.md").write_text(feature_md(f["id"]), encoding="utf-8")
+        for i, f in enumerate(features, 1):
+            name = planlib.expected_feature_name(i, len(features), f["id"])
+            (self.plan_dir / "features" / name).write_text(feature_md(f["id"]), encoding="utf-8")
         (self.plan_dir / "decisions.md").write_text(decisions_md(), encoding="utf-8")
         planlib.save(self.plan_dir, plan)
         planlib.record_approval(self.plan_dir)
@@ -201,25 +202,42 @@ class PublishTests(FlowCase):
         self.deliver_completion()
         (args,) = [c for c in self.gh.calls if c[:2] == ["pr", "create"]]
         self.assertEqual(args[:9], ["pr", "create", "--base", "master", "--head", "swarm/mod/a",
-                                    "--title", "A (Module, 1/3)", "--body-file"])
+                                    "--title", "A (1/3)", "--body-file"])
         self.assertFalse(Path(args[9]).exists())  # temp body file is removed afterwards
         body = self.gh.bodies[-1]
-        for needle in ("Summary of a", "Added a.", "- [ ] a works", "Production lines changed: ~1",
-                       "within target", "Files outside allowed_paths: none", "Review rounds: 1",
-                       "escalated to the architect: no", "Previous feature PR: none",
-                       "Opened automatically by SwarmForge"):
+        for needle in ("## Summary", "Summary of a", "Added a.", "## Acceptance criteria",
+                       "- [ ] a works", "Part 1 of 3."):
             self.assertIn(needle, body)
-        self.assertNotIn("merge_and_process", body)
+        for leak in ("merge_and_process", "Architect", "architect", "SwarmForge", "swarm",
+                     "Review rounds", "allowed_paths", "Production lines"):
+            self.assertNotIn(leak, body)
+        # The numbers stay in the plan, for `swarm-kura plan status`.
+        self.assertEqual(self.feat("a")["metrics"]["prod_lines"], 1)
 
-    def test_body_flags_oversize_scope_escalation_and_links_previous_pr(self):
+    def test_body_links_the_previous_pr_and_never_prints_metrics(self):
         plan = planlib.load(self.plan_dir)
         feat = dict(plan["features"][1], escalated=True, review_rounds=3)
         body = plan_flow.build_pr_body(
             plan, feat, {"prod_lines": 900, "outside_allowed": ["docs/x.py"]}, "https://x/pull/1")
-        self.assertIn("~900 (target ~400, over target)", body)
-        self.assertIn("`docs/x.py`", body)
-        self.assertIn("escalated to the architect: yes", body)
-        self.assertIn("Previous feature PR: https://x/pull/1", body)
+        self.assertIn("Part 2 of 3. Previous PR: https://x/pull/1", body)
+        self.assertNotIn("900", body)
+        self.assertNotIn("docs/x.py", body)
+        self.assertNotIn("escalated", body)
+
+    def test_body_follows_the_plan_language_and_uses_a_written_description_as_is(self):
+        plan = dict(planlib.load(self.plan_dir), language="es")
+        report = ("## Resumen\n\nAgrega el login.\n\n## Qué cambia\n\n- src/auth: valida la clave.\n\n"
+                  "## Cómo probarlo\n\n`npm test`")
+        feat = dict(plan["features"][0], report=report)
+        body = plan_flow.build_pr_body(plan, feat)
+        self.assertTrue(body.startswith("## Resumen\n\nAgrega el login."), body)
+        self.assertEqual(body.count("## Resumen"), 1)
+        self.assertIn("## Criterios de aceptación", body)
+        self.assertIn("Parte 1 de 3.", body)
+
+    def test_title_names_the_feature_and_its_place(self):
+        plan = planlib.load(self.plan_dir)
+        self.assertEqual(plan_flow.pr_title(plan, plan["features"][1]), "B (2/3)")
 
     def test_never_forces_and_never_targets_the_base_branch(self):
         calls = []
@@ -234,6 +252,23 @@ class PublishTests(FlowCase):
         self.assertEqual(pushes, [["push", "origin", f"{self.final}:refs/heads/swarm/mod/a"]])
         self.assertFalse(any("--force" in c or "-f" in c for c in pushes))
 
+    def test_a_commit_with_swarm_files_is_never_pushed(self):
+        arch = Path(self.roles["architect"]["worktree-path"])
+        (arch / "features").mkdir()
+        (arch / "features" / "a.feature").write_text("Feature: a\n", encoding="utf-8")
+        git(arch, "add", "-f", "features/a.feature")
+        git(arch, "commit", "-q", "-m", "leak the gherkin")
+        self.final = git(arch, "rev-parse", "HEAD")
+        self.deliver_completion()
+        self.assertNotIn("pr_url", self.feat("a"))
+        self.assertEqual(self.gh.calls, [])
+        self.assertNotEqual(
+            subprocess.run(["git", "-C", str(self.origin), "rev-parse", "--verify", "--quiet",
+                            "refs/heads/swarm/mod/a"], capture_output=True).returncode, 0)
+        (note,) = self.outbox("architect")
+        text = note.read_text(encoding="utf-8")
+        self.assertIn("swarm files, which are never published: features/a.feature", text)
+
     def test_branch_names_are_sanitized(self):
         self.assertEqual(plan_flow.branch_name({"id": "my plan/../x"}, "a"), "swarm/my-plan-.-x/a")
         self.assertEqual(plan_flow.branch_name({"id": "x.lock"}, "a"), "swarm/x-lock/a")
@@ -247,7 +282,7 @@ class PublishTests(FlowCase):
         text = note.read_text(encoding="utf-8")
         self.assertIn("to: specifier", text)
         self.assertIn("type: note", text)
-        self.assertIn("swarm plan publish a", text)
+        self.assertIn("swarm-kura plan publish a", text)
         self.assertIn("no 'origin' remote", text)
         self.assertEqual(self.gh.calls, [])
 
@@ -482,7 +517,10 @@ class SyncAndDispatchTests(FlowCase):
         self.gh.oid = self.final
         self.gh.set_view()
         self.add_swarm_copies()
-        self.merge()
+        # The subject here is the post-merge sync, not the publish guard
+        # (which refuses a commit that adds swarmforge/): let it through.
+        with mock.patch.object(plan_flow.git_guard, "swarm_paths_in", return_value=[]):
+            self.merge()
         with mock.patch.object(plan_flow, "DEFER_NOTE_AFTER", 1):
             self.flow.poll_merges(self.roles, force=True)
         self.assertEqual(self.feat("b")["status"], "pending")
@@ -809,7 +847,7 @@ class PublishHardeningTests(SafetyCase):
         self.assertTrue(f["pr_closed_at"])
         (note,) = self.notes()
         self.assertIn("closed without", note)
-        self.assertIn("swarm plan publish a", note)
+        self.assertIn("swarm-kura plan publish a", note)
         calls = len(self.gh.calls)
         self.flow.poll_merges(self.roles, force=True)
         self.assertEqual(len(self.gh.calls), calls)       # polling stopped
@@ -866,7 +904,7 @@ class PublishHardeningTests(SafetyCase):
         flow.on_delivered(self.roles, "architect", {"type": "git_handoff", "task": "a", "commit": self.final[:10]},
                           ["specifier"], "")
         (note,) = self.notes()
-        self.assertIn("swarm plan publish a", note)
+        self.assertIn("swarm-kura plan publish a", note)
 
     def test_pr_body_goes_through_a_redacted_capped_body_file(self):
         secrets = ["ghp_" + "A" * 36, "github_pat_" + "B" * 30, "sk-" + "c" * 30, "AKIA" + "D" * 16,

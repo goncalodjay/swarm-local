@@ -36,6 +36,7 @@ arrives while the sender is still finishing up.
 
 import os
 import signal
+import re
 import subprocess
 import time
 from pathlib import Path
@@ -47,6 +48,10 @@ from .handoff.validate import REPLY_REQUIRED_ROLES
 from .sessions import backend_fingerprint, find_kiro_session, plan_session
 
 PARK_GRACE_S = env_long("SWARMFORGE_PARK_GRACE_MS", 15000) / 1000
+# The specifier talks to the human, so it is not parked the moment it goes
+# quiet: only after this long idle at its prompt with nothing pending. Its
+# session is resumed when work or the human (Enter in the TUI) wakes it.
+SPECIFIER_IDLE_S = env_long("SWARMFORGE_SPECIFIER_IDLE_MS", 120000) / 1000
 # Right after a launch the pane still shows its shell until the wrapper
 # execs the agent; do not read that as "the agent exited".
 START_GRACE_S = 20
@@ -149,7 +154,7 @@ def next_task(worktree: Path, fallback: str) -> str:
 
 class Scheduler:
     def __init__(self, rows, herdr, launcher, log, clock=time.time, sleep=time.sleep,
-                 kiro_lookup=find_kiro_session):
+                 kiro_lookup=find_kiro_session, wake_dir=None, last_dir=None):
         """rows: RoleRow list in config order (index 0 is the specifier).
         herdr: object with pane_statuses() -> {pane_id: status},
                foreground(pane_id) -> (pgid, shell_pid),
@@ -163,6 +168,11 @@ class Scheduler:
         self.clock = clock
         self.sleep = sleep
         self.kiro_lookup = kiro_lookup  # (cwd, since_epoch) -> (session_id | None, reason)
+        # `<wake_dir>/<role>` is a request (from the TUI) to launch a parked role.
+        self.wake_dir = Path(wake_dir) if wake_dir else None
+        # `<last_dir>/<role>.txt`: the role's screen when it last finished a
+        # turn (its last answer, whatever the agent), for the TUI.
+        self.last_dir = Path(last_dir) if last_dir else None
         self._logged = {}       # key -> (signature, time) for rate-limited logs
         self._fg_unknown = {}   # role -> clock() since which the foreground has been continuously unknown
         self._stops_this_tick = 0
@@ -230,8 +240,24 @@ class Scheduler:
                 self._log_limited(("tick-error", row.role), f"{type(e).__name__}:{e}",
                                   "tick-error", row.role, repr(e))
 
+    def _take_wake_request(self, role) -> bool:
+        if self.wake_dir is None:
+            return False
+        request = self.wake_dir / role
+        try:
+            request.unlink()
+            return True
+        except FileNotFoundError:
+            return False
+        except OSError:
+            return False
+
     def _tick_role(self, index, row, st, statuses, now) -> None:
         pending = pending_work(row.worktree_path)
+        if self._take_wake_request(row.role) and st["status"] in ("parked", "failed"):
+            self.log("wake-requested", row.role, f"state={st['status']}")
+            st["fast_exits"] = 0
+            st["status"] = "wanted"
         if st["status"] == "running":
             if self._check_running(index, row, st, pending, statuses, now):
                 return
@@ -264,18 +290,18 @@ class Scheduler:
         if not self._wake_if_mail_is_waiting(index, row, st, idle, statuses, now):
             return False  # woke it too often in vain: it was stopped, relaunch
         self._remind_stale_task(index, row, st, idle, now)
-        parkable = (
-            not pending
-            and idle
-            and (index > 0 or st["sent_since_launch"])
-        )
+        parkable = not pending and idle
+        # The specifier is parked quickly once it handed work on; while it is
+        # only talking to the human, after a longer quiet spell.
+        grace = PARK_GRACE_S if (index > 0 or st["sent_since_launch"]) else SPECIFIER_IDLE_S
         if not parkable:
             st["idle_since"] = None
             return True
         if st["idle_since"] is None:
             st["idle_since"] = now
+            self._save_last_screen(row)
             return True
-        if now - st["idle_since"] < PARK_GRACE_S:
+        if now - st["idle_since"] < grace:
             return True
         if pending_work(row.worktree_path):
             st["idle_since"] = None  # mail arrived during the grace period
@@ -289,6 +315,22 @@ class Scheduler:
             self.log("park-pending", row.role, "agent still in the foreground; staying running")
             st["idle_since"] = now  # look again after another grace period
         return True
+
+    def _save_last_screen(self, row) -> None:
+        """Best effort: a failure only loses the 'last answer' view."""
+        reader = getattr(self.herdr, "read", None)
+        if self.last_dir is None or reader is None:
+            return
+        try:
+            text = last_answer(reader(row.pane_id))
+            if not text:
+                return
+            self.last_dir.mkdir(parents=True, exist_ok=True)
+            tmp = self.last_dir / f".{row.role}.txt.tmp"
+            tmp.write_text(text + "\n", encoding="utf-8")
+            os.replace(tmp, self.last_dir / f"{row.role}.txt")
+        except Exception as e:  # noqa: BLE001
+            self._log_limited(("last-screen", row.role), repr(e), "last-screen-error", row.role, repr(e))
 
     def _record_kiro_session(self, row, st, now) -> None:
         """kiro-cli picks its own session id. Find the one a fresh launch
@@ -462,6 +504,23 @@ class Scheduler:
         st["idle_since"] = None
 
 
+LAST_ANSWER_LINES = 120
+_BORDER_ONLY = re.compile(r"[\s─━═│┃╭╮╰╯┌┐└┘>❯›]+")
+
+
+def last_answer(screen, max_lines=LAST_ANSWER_LINES):
+    """The tail of a pane's output, without trailing blank lines or the
+    box-drawing borders of the agents' input prompts."""
+    lines = [ln.rstrip() for ln in str(screen or "").splitlines()]
+    # Drop pure border/prompt lines; blank lines stay (they separate paragraphs).
+    lines = [ln for ln in lines if not ln.strip() or not _BORDER_ONLY.fullmatch(ln)]
+    while lines and not lines[-1].strip():
+        lines.pop()
+    while lines and not lines[0].strip():
+        lines.pop(0)
+    return "\n".join(lines[-max_lines:])
+
+
 class HerdrPanes:
     """The Scheduler's view of one herdr session."""
 
@@ -476,6 +535,10 @@ class HerdrPanes:
     def foreground(self, pane_id):
         from .herdr_ops import pane_foreground
         return pane_foreground(self.session, pane_id)
+
+    def read(self, pane_id):
+        from .herdr_ops import pane_read
+        return pane_read(self.session, pane_id)
 
     def wake(self, pane_id, message=None):
         from .herdr_ops import pane_run

@@ -1,0 +1,56 @@
+# Project Architecture
+
+Every role follows these rules when it creates, moves, reviews or plans code.
+Project-specific rules in `swarmforge/architecture.local.md`, when that file
+exists, are loaded after this article and win over it.
+
+## Layout
+- Production code lives under `src/`. Tests live under a separate top-level
+  `tests/` folder that mirrors `src/`: the tests of `src/http/auth.ts` are in
+  `tests/http/auth.test.ts`, those of `src/billing/invoice.py` in
+  `tests/billing/test_invoice.py`. Never put tests next to the code, inside
+  `src/`, or in `__tests__` folders.
+- Test helpers, fixtures and fakes live in `tests/support/` (or the
+  language's equivalent), never in `src/` and never mixed with the tests.
+- Inside `src/`, group by domain or feature (`src/orders/`, `src/auth/`),
+  not by technical kind (`src/controllers/`, `src/services/`), and keep the
+  delivery and IO details (HTTP handlers, CLI, database, external clients)
+  in their own modules at the edge, so the core can be tested without them.
+- Entry points (the server's main, CLI commands) are thin: they wire the
+  modules together and hold no rules.
+- The language's own conventions win where they are mandatory or universal:
+  - Go: packages under `internal/` (and `cmd/<app>/` for entry points);
+    `_test.go` files sit next to their package, because the toolchain
+    requires it. Integration tests go in a top-level `tests/` folder.
+  - Java/Kotlin with Maven or Gradle: `src/main/<lang>/` and
+    `src/test/<lang>/`, mirrored package by package.
+  - Rust: unit tests in the crate's `#[cfg(test)]` modules only for private
+    helpers; everything else in the top-level `tests/` folder.
+- A project that already has an established layout keeps it. Do not move
+  existing files to match these rules unless the plan has a feature for
+  that; new code follows the existing layout, and the difference is written
+  down in `ARCHITECTURE.md`. A new project, or one with no clear layout,
+  starts with `src/` and `tests/`.
+
+## ARCHITECTURE.md
+- Every project has an `ARCHITECTURE.md` at its root, committed with the
+  code and written for a developer joining the project (never mention the
+  swarm, its roles or its files). It answers, briefly:
+  1. What the system does and its main flows, in a few lines.
+  2. The folder layout: each top-level folder under `src/` and `tests/`
+     with one line on what lives there.
+  3. The modules and the direction of their dependencies (who may import
+     whom), plus the external systems the code talks to and where.
+  4. The conventions a newcomer would get wrong: naming, error handling,
+     configuration, how to run the tests.
+  5. Architecture decisions, numbered (`A1`, `A2`, ...), each with its
+     reason in one or two lines; superseded ones are marked, not deleted.
+- Keep it short (about 150 lines at most) and true. A stale section is
+  worse than a missing one.
+- The coder updates it in the same commit as the change that makes it
+  outdated: a new module or folder, a new external system, a new
+  dependency direction, a new convention. The architect checks it on every
+  review and sends an outdated or missing `ARCHITECTURE.md` back to the
+  coder as a defect, or fixes it directly when the change is structural.
+- If the project has no `ARCHITECTURE.md` yet, the first feature that
+  touches the code creates it from what the code actually is.

@@ -11,7 +11,8 @@ import time
 import traceback
 from dataclasses import replace
 
-from swarm_python import agent_state
+from swarm_python import agent_state, history
+from swarm_python.acceptance_sync import sync_acceptance
 from swarm_python.config import parse_config
 from swarm_python.handoff.timefmt import now_iso
 from swarm_python.herdr_ops import pane_run
@@ -167,7 +168,8 @@ def fail_(path, reason, log_file, daemon_dir):
 
 def deliver(roles, herdr_session, sender_role, path, log_file, daemon_dir,
             is_running=lambda role: True, on_sent=lambda sender, task: None,
-            after_deliver=lambda sender, headers, recipients, body: None):
+            after_deliver=lambda sender, headers, recipients, body: None,
+            record=lambda sender, headers, recipients, body: None):
     """Move one outbox handoff into each recipient's inbox. Running
     recipients get a wake-up in their pane; parked ones are launched by the
     scheduler on its next tick, which finds the mail waiting."""
@@ -179,10 +181,18 @@ def deliver(roles, herdr_session, sender_role, path, log_file, daemon_dir,
         fail_(path, "missing to header", log_file, daemon_dir)
         return
     recipients = [r for r in to_str.split(",") if r]
+    sender_info = roles.get(sender_role)
     for recipient in recipients:
         role_info = roles.get(recipient)
         if role_info is None:
             raise RuntimeError(f"unknown recipient {recipient}")
+        # The local acceptance suite travels with the work, before the mail
+        # lands, so the recipient never reads a handoff without it.
+        if sender_info:
+            try:
+                sync_acceptance(sender_info["worktree-path"], role_info["worktree-path"])
+            except OSError as e:
+                log(log_file, daemon_dir, "acceptance-sync-error", recipient, repr(e))
         target = target_path(role_info, filename)
         target.parent.mkdir(parents=True, exist_ok=True)
         if not target.exists():
@@ -196,7 +206,6 @@ def deliver(roles, herdr_session, sender_role, path, log_file, daemon_dir,
         if is_running(recipient):
             notify(herdr_session, role_info["pane-id"])
     on_sent(sender_role, headers.get("task", ""))
-    sender_info = roles.get(sender_role)
     if sender_info:
         sent_dir = (
             Path(sender_info["worktree-path"])
@@ -204,6 +213,11 @@ def deliver(roles, herdr_session, sender_role, path, log_file, daemon_dir,
         )
         move_with_collision(path, sent_dir)
     log(log_file, daemon_dir, "delivered", str(path))
+    # The human-readable record must never undo a delivery either.
+    try:
+        record(sender_role, headers, recipients, message["body"])
+    except Exception as e:
+        log(log_file, daemon_dir, "history-error", str(path), repr(e))
     # Plan delivery (publish a finished feature as a PR) must never break or
     # undo a delivery that already succeeded.
     try:
@@ -256,6 +270,8 @@ def build_scheduler(project_root, log_file, daemon_dir):
         HerdrPanes(ctx.herdr_session),
         launcher=lambda index, row, plan: start_role(ctx, index, row, plan),
         log=lambda *parts: log(log_file, daemon_dir, *parts),
+        wake_dir=ctx.state_dir / "wake",
+        last_dir=history.history_dir(ctx.state_dir) / "last",
     )
 
 
@@ -267,13 +283,16 @@ def poll_once(state_dir, daemon_dir, stop_file, log_file, scheduler=None, plan_f
     roles = load_roles(roles_file)
     herdr_session = session_file.read_text(encoding="utf-8").strip()
     state = None
-    delivery_hooks = {}
+    delivery_hooks = {
+        "record": lambda sender, headers, recipients, body:
+            history.record(state_dir, sender, headers, recipients, body),
+    }
     if scheduler is not None:
         state = agent_state.load(state_dir, [row.role for row in scheduler.rows])
-        delivery_hooks = {
+        delivery_hooks.update({
             "is_running": lambda role: scheduler.is_running(state, role),
             "on_sent": lambda sender, task: scheduler.on_sent(state, sender, task),
-        }
+        })
     if plan_flow is not None:
         delivery_hooks["after_deliver"] = (
             lambda sender, headers, recipients, body:
