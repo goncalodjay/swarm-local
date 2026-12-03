@@ -202,25 +202,42 @@ class PublishTests(FlowCase):
         self.deliver_completion()
         (args,) = [c for c in self.gh.calls if c[:2] == ["pr", "create"]]
         self.assertEqual(args[:9], ["pr", "create", "--base", "master", "--head", "swarm/mod/a",
-                                    "--title", "A (Module, 1/3)", "--body-file"])
+                                    "--title", "A (1/3)", "--body-file"])
         self.assertFalse(Path(args[9]).exists())  # temp body file is removed afterwards
         body = self.gh.bodies[-1]
-        for needle in ("Summary of a", "Added a.", "- [ ] a works", "Production lines changed: ~1",
-                       "within target", "Files outside allowed_paths: none", "Review rounds: 1",
-                       "escalated to the architect: no", "Previous feature PR: none",
-                       "Opened automatically by SwarmForge"):
+        for needle in ("## Summary", "Summary of a", "Added a.", "## Acceptance criteria",
+                       "- [ ] a works", "Part 1 of 3."):
             self.assertIn(needle, body)
-        self.assertNotIn("merge_and_process", body)
+        for leak in ("merge_and_process", "Architect", "architect", "SwarmForge", "swarm",
+                     "Review rounds", "allowed_paths", "Production lines"):
+            self.assertNotIn(leak, body)
+        # The numbers stay in the plan, for `swarm-kura plan status`.
+        self.assertEqual(self.feat("a")["metrics"]["prod_lines"], 1)
 
-    def test_body_flags_oversize_scope_escalation_and_links_previous_pr(self):
+    def test_body_links_the_previous_pr_and_never_prints_metrics(self):
         plan = planlib.load(self.plan_dir)
         feat = dict(plan["features"][1], escalated=True, review_rounds=3)
         body = plan_flow.build_pr_body(
             plan, feat, {"prod_lines": 900, "outside_allowed": ["docs/x.py"]}, "https://x/pull/1")
-        self.assertIn("~900 (target ~400, over target)", body)
-        self.assertIn("`docs/x.py`", body)
-        self.assertIn("escalated to the architect: yes", body)
-        self.assertIn("Previous feature PR: https://x/pull/1", body)
+        self.assertIn("Part 2 of 3. Previous PR: https://x/pull/1", body)
+        self.assertNotIn("900", body)
+        self.assertNotIn("docs/x.py", body)
+        self.assertNotIn("escalated", body)
+
+    def test_body_follows_the_plan_language_and_uses_a_written_description_as_is(self):
+        plan = dict(planlib.load(self.plan_dir), language="es")
+        report = ("## Resumen\n\nAgrega el login.\n\n## Qué cambia\n\n- src/auth: valida la clave.\n\n"
+                  "## Cómo probarlo\n\n`npm test`")
+        feat = dict(plan["features"][0], report=report)
+        body = plan_flow.build_pr_body(plan, feat)
+        self.assertTrue(body.startswith("## Resumen\n\nAgrega el login."), body)
+        self.assertEqual(body.count("## Resumen"), 1)
+        self.assertIn("## Criterios de aceptación", body)
+        self.assertIn("Parte 1 de 3.", body)
+
+    def test_title_names_the_feature_and_its_place(self):
+        plan = planlib.load(self.plan_dir)
+        self.assertEqual(plan_flow.pr_title(plan, plan["features"][1]), "B (2/3)")
 
     def test_never_forces_and_never_targets_the_base_branch(self):
         calls = []

@@ -60,7 +60,7 @@ STRING_RUNTIME_FIELDS = (
 )
 # Plan-level delivery settings. They decide HOW finished work is delivered, not
 # WHAT is built, so editing them never invalidates the approval (see content_hash).
-DELIVERY_PLAN_FIELDS = ("base_branch", "auto_publish", "auto_next", "flow_version")
+DELIVERY_PLAN_FIELDS = ("base_branch", "auto_publish", "auto_next", "flow_version", "language")
 # Version of the delivery flow that has processed this plan (see migrate_flow).
 FLOW_VERSION = 1
 BASE_BRANCH_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/-]{0,99}")
@@ -513,6 +513,9 @@ def validate(plan, plan_dir, interview=True):
         errors.append(
             "Plan field 'base_branch' is not a safe branch name (no 'swarm/' prefix, '..', "
             "whitespace, leading '-' or unusual characters).")
+    if "language" in plan and not (
+            isinstance(plan["language"], str) and re.fullmatch(r"[A-Za-z]{2,3}([-_][A-Za-z0-9]{2,8})?", plan["language"])):
+        errors.append("Plan field 'language' must be a language code such as 'es' or 'en'.")
     if "max_review_rounds" in plan:
         cap = plan["max_review_rounds"]
         if isinstance(cap, bool) or not isinstance(cap, int) or cap < 1:
@@ -912,6 +915,9 @@ def slice_for(plan, feature_id, plan_dir):
         "",
         "--- General overview ---",
         read(Path(plan_dir) / plan.get("general_file", "general.md")),
+        "",
+        f"Language for commit messages, handoff summaries and the PR description: "
+        f"{plan.get('language') or 'the language the user writes in'}.",
         "",
         f"--- Your feature ({position} of {len(features)}): {feature['id']} - {feature.get('title', '')} ---",
         f"Summary: {feature.get('summary', '')}",

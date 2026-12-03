@@ -55,6 +55,7 @@ Write these files under `.swarmforge/plan/` (the master checkout's project root,
   "title": "Module title",
   "status": "draft",
   "general_file": "general.md",
+  "language": "es",
   "features": [
     {
       "id": "feature-slug",
@@ -71,6 +72,7 @@ Write these files under `.swarmforge/plan/` (the master checkout's project root,
 ```
 
 Rules for `plan.json`:
+- Set `"language"` to the code of the language the user writes to you in (`"es"`, `"en"`...). Commit messages, handoff summaries and the pull request descriptions are written in it, and the feature `title` and `summary` (which become the PR title and summary) must be written in it too.
 - Always write the plan as `"status": "draft"`; every feature starts `pending`. Never set `approved` yourself and never edit statuses by hand afterwards: the user approves the plan, and the swarm moves the statuses.
 - Optional plan field `"max_review_rounds"` (integer >= 1, default 3): how many times the reviewer may send a feature back to the coder before the failure is escalated to the architect.
 - Feature `id` is a slug (lowercase letters, digits, hyphens). It is also the `task:` header of the handoff. Do not put the number in the id: the number lives only in the file name.

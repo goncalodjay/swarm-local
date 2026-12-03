@@ -1330,5 +1330,40 @@ class ReadingOrderTests(PlanTestCase):
         self.assertRegex(out.getvalue(), r"03\. \S+\s+c\n")
 
 
+class LanguageTests(PlanTestCase):
+    def test_language_must_be_a_language_code(self):
+        for bad in ("spanish!", "", 3):
+            plan = make_plan()
+            plan["language"] = bad
+            write_plan(self.dir, plan)
+            errors, _ = planlib.validate(planlib.load(self.dir), self.dir)
+            self.assertTrue(any("'language'" in e for e in errors), (bad, errors))
+        plan = make_plan()
+        plan["language"] = "es"
+        write_plan(self.dir, plan)
+        self.assertEqual(planlib.validate(planlib.load(self.dir), self.dir)[0], [])
+
+    def test_setting_the_language_keeps_the_approval(self):
+        write_plan(self.dir, make_plan())
+        before = planlib.content_hash(self.dir)
+        plan = planlib.load(self.dir)
+        plan["language"] = "es"
+        planlib.save(self.dir, plan)
+        self.assertEqual(planlib.content_hash(self.dir), before)
+
+    def test_the_coder_context_names_the_language(self):
+        plan = make_plan()
+        plan["language"] = "es"
+        write_plan(self.dir, plan)
+        text = planlib.slice_for(planlib.load(self.dir), "a", self.dir)
+        self.assertIn("Language for commit messages, handoff summaries and the PR description: es.", text)
+
+    def test_commit_rules_forbid_bylines_and_swarm_mentions(self):
+        workflow = (SCRIPTS / "shared-articles" / "workflow.prompt").read_text(encoding="utf-8")
+        self.assertNotIn("Include your role byline", workflow)
+        self.assertIn("never add bylines", workflow)
+        self.assertIn("plan's language", workflow)
+
+
 if __name__ == "__main__":
     unittest.main()

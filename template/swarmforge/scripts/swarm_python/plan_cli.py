@@ -105,6 +105,13 @@ def cmd_status(plan_dir):
             _out(f"      commit final: {f['final_commit'][:10]}")
         if f.get("pr_url"):
             _out(f"      PR: {f['pr_url']}")
+        metrics = f.get("metrics") if isinstance(f.get("metrics"), dict) else None
+        if metrics and "prod_lines" in metrics:
+            outside = metrics.get("outside_allowed") or []
+            _out(f"      lineas de produccion: ~{metrics['prod_lines']} (guia ~{planlib.LINE_GUIDE})"
+                 f"; fuera de allowed_paths: {len(outside)}"
+                 f"; rondas de review: {f.get('review_rounds', 0)}"
+                 f"{'; escalada al architect' if f.get('escalated') else ''}")
     nxt = planlib.next_ready_feature(plan)
     _out(f"Proxima feature lista: {nxt['id'] if nxt else 'ninguna'}")
     return 0
