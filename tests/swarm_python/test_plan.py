@@ -559,7 +559,7 @@ class HandoffMainTests(PlanTestCase):
             code, out, err = self.run_main()
         self.assertEqual(code, 0)
         self.assertIn("HANDOFF QUEUED", out)
-        self.assertIn("swarm plan set-status a coding", err)
+        self.assertIn("swarm-kura plan set-status a coding", err)
         self.assertEqual(self.statuses()["a"], "pending")
 
 
@@ -1108,7 +1108,7 @@ class DecisionsParsingTests(PlanTestCase):
         text = "\n".join(errors)
         self.assertIn("at least 5 entries", text)
         self.assertIn("'## Behavior'", text)
-        self.assertIn("swarm plan approve", text)
+        self.assertIn("swarm-kura plan approve", text)
 
 
 class LegacyApprovedPlanTests(PlanTestCase):
@@ -1142,7 +1142,7 @@ class LegacyApprovedPlanTests(PlanTestCase):
         with contextlib.redirect_stderr(err), contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(plan_cli.main(["validate"], plan_dir=self.dir, env={}), 2)
             self.assertEqual(plan_cli.main(["approve"], plan_dir=self.dir, env={}), 2)
-        self.assertIn("swarm plan approve", err.getvalue())
+        self.assertIn("swarm-kura plan approve", err.getvalue())
 
     def test_recovering_then_approving_works(self):
         (self.dir / "decisions.md").write_text(decisions_md(), encoding="utf-8")

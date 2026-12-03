@@ -25,7 +25,7 @@ Safety rules that hold everywhere in this module:
 
 In the daemon all of the above runs on ONE background worker thread fed by a
 queue, so handoff delivery and the scheduler tick are never blocked by git or
-gh. With `synchronous=True` (tests and the `swarm plan` CLI) the same work runs
+gh. With `synchronous=True` (tests and the `swarm-kura plan` CLI) the same work runs
 inline on the calling thread.
 
 Git and gh are reached through injectable runners, so tests need no network.
@@ -357,14 +357,14 @@ class PlanFlow:
         pins = planlib.approval_pins(self.plan_dir)
         if pins is None:
             return "", ("no approval record with pinned delivery targets exists; "
-                        "ask the user to run `swarm plan approve` again")
+                        "ask the user to run `swarm-kura plan approve` again")
         if pins["base_branch"] != base:
             return "", (f"base_branch is '{base}' but '{pins['base_branch']}' was approved; "
-                        "ask the user to run `swarm plan approve` again if the change is intended")
+                        "ask the user to run `swarm-kura plan approve` again if the change is intended")
         url = self._origin_url()
         if url and url != pins["origin_url"]:
             return "", ("the origin remote URL changed since the plan was approved; "
-                        "ask the user to check it and run `swarm plan approve` again")
+                        "ask the user to check it and run `swarm-kura plan approve` again")
         return base, ""
 
     def _base_ref(self, base):
@@ -567,14 +567,14 @@ class PlanFlow:
         self._log("publish-failed", task, why)
         try:
             self._send_note(
-                roles, f"PR for '{task}' not opened; run: swarm plan publish {task}"[:80],
+                roles, f"PR for '{task}' not opened; run: swarm-kura plan publish {task}"[:80],
                 f"SwarmForge could not publish feature '{task}' automatically.\n\nReason: {why}\n\n"
                 f"The feature stays 'awaiting_merge'. Tell the user, who can fix the cause "
-                f"(remote, gh login) and run `swarm plan publish {task}`, or push the "
+                f"(remote, gh login) and run `swarm-kura plan publish {task}`, or push the "
                 f"`swarmforge-architect` branch and open the PR by hand. Merge detection keeps "
                 f"working once the commit lands on the base branch. Without gh and a login, "
                 f"squash or rebase merges cannot be detected: the user then runs "
-                f"`swarm plan set-status {task} merged`.")
+                f"`swarm-kura plan set-status {task} merged`.")
         except Exception as e:  # noqa: BLE001
             self._log("notify-error", repr(e))
 
@@ -713,7 +713,7 @@ class PlanFlow:
             f"commit do not match what SwarmForge published, so it was ignored and the feature is "
             f"not treated as merged. Tell the user to check the PR "
             f"({feature.get('pr_url') or 'no url recorded'}) and, if it really was merged, run "
-            f"`swarm plan set-status {fid} merged`.")
+            f"`swarm-kura plan set-status {fid} merged`.")
 
     def _on_closed(self, roles, feature):
         fid = feature["id"]
@@ -724,8 +724,8 @@ class PlanFlow:
             f"PR for '{fid}' was closed without merging."[:80],
             f"The PR of feature '{fid}' ({feature.get('pr_url', 'no url')}) was closed without being "
             f"merged. SwarmForge stopped polling this feature. Tell the user: to publish it again "
-            f"they run `swarm plan publish {fid}` (a fresh branch is used), or they send the feature "
-            f"back with `swarm plan set-status {fid} coding`.")
+            f"they run `swarm-kura plan publish {fid}` (a fresh branch is used), or they send the feature "
+            f"back with `swarm-kura plan set-status {fid} coding`.")
 
     # -- 3. sync -------------------------------------------------------------------
 
@@ -815,7 +815,7 @@ class PlanFlow:
         """Bring the checkout and idle worktrees up to the merged base, then
         dispatch the next feature. Returns action descriptions; an empty list
         means it was deferred and will be retried on a later poll. Decide and
-        act happen under one cross-process lock (daemon vs `swarm plan sync`)."""
+        act happen under one cross-process lock (daemon vs `swarm-kura plan sync`)."""
         try:
             with planlib.plan_lock(self.plan_dir, "plan-flow.lock", stale=FLOW_LOCK_STALE_S):
                 return self._sync_locked(feature_id, roles, fetch_state)
@@ -924,7 +924,7 @@ class PlanFlow:
             f"The other roles were updated and the next feature was dispatched, but the "
             f"listed worktrees are still on the previous base. Tell the user: finish or "
             f"discard that work (commit, stash or abort the git operation, empty the "
-            f"outbox) and SwarmForge retries on its own, or they run `swarm plan sync`.")
+            f"outbox) and SwarmForge retries on its own, or they run `swarm-kura plan sync`.")
 
     def _worktree_blocker(self, role, name, path, head, final):
         """Why this worktree must not be reset now ('' = safe). May create a
@@ -998,7 +998,7 @@ class PlanFlow:
                     f"Feature '{fid}' was merged but the worktrees could not be synced after {count} "
                     f"attempts. What blocks it: {why}. Tell the user to finish or discard that work "
                     f"(commit, stash or abort the git operation, empty the outbox); SwarmForge retries "
-                    f"on its own, or the user runs `swarm plan sync`.")
+                    f"on its own, or the user runs `swarm-kura plan sync`.")
                 planlib.update_feature(self.plan_dir, fid, defer_noted_at=now_iso())
             except Exception as e:  # noqa: BLE001
                 self._log("notify-error", repr(e))
@@ -1124,7 +1124,7 @@ class PlanFlow:
         self._send_note(roles, f"Feature {merged_id} marked merged by hand."[:80],
                         f"Feature '{merged_id}' was marked merged by hand, so SwarmForge did not reset "
                         f"the role worktrees and did not dispatch the next feature. Tell the user to run "
-                        f"`swarm plan set-status {merged_id} merged` only after real PR merges "
+                        f"`swarm-kura plan set-status {merged_id} merged` only after real PR merges "
                         f"(the swarm detects those itself), and hand off the next ready feature "
                         f"yourself once the worktrees are on the new base.{extra}")
         return f"'{merged_id}' marked merged by hand; worktrees untouched, next feature not dispatched"
@@ -1151,7 +1151,7 @@ class PlanFlow:
         if nxt is None:
             self._send_note(roles, f"Feature {merged_id} merged; no feature is ready."[:80],
                             f"Feature '{merged_id}' was merged but no pending feature has all its "
-                            f"dependencies merged. Check `swarm plan status`.{extra}")
+                            f"dependencies merged. Check `swarm-kura plan status`.{extra}")
             return f"'{merged_id}' merged; no feature ready"
         task = nxt["id"]
         # Same gate as a hand-written specifier -> coder handoff (approval, hash,

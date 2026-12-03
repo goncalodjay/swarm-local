@@ -259,7 +259,7 @@ class HandoffBaseTests(RepoCase):
         code, _, err = self.send(commit=git(self.root, "rev-parse", "--short=10", tip))
         self.assertEqual(code, 2)
         self.assertIn("do not descend", err)
-        self.assertIn("swarm plan rebase", err)
+        self.assertIn("swarm-kura plan rebase", err)
         # The feature was not reserved and nothing was queued.
         self.assertEqual(self.feat("a")["status"], "pending")
         self.assertEqual(list((self.root / ".swarmforge" / "handoffs" / "outbox").glob("*.handoff")), [])

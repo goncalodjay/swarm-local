@@ -648,7 +648,7 @@ def main(argv: list[str] | None = None) -> int:
     say("Los roles cambiados arrancan una sesión nueva del agente en su próximo lanzamiento.")
     if swarm_running(project):
         say(f"{YELLOW}El swarm está corriendo: reinicialo para aplicar los cambios "
-            f"(swarm-kura stop && swarm-kura run, o ./swarm stop && ./swarm).{RESET}")
+            f"(swarm-kura stop && swarm-kura start).{RESET}")
     print_table(rows, "Configuración nueva")
     return 0
 
