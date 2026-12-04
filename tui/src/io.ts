@@ -1,5 +1,5 @@
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { parseHistory, type HistoryEntry } from "./history.ts";
 import { parseRoles } from "./roles.ts";
@@ -316,6 +316,17 @@ export class FileSystemTuiIO implements TuiIO {
       return existsSync(file) ? readFileSync(file, "utf8") : null;
     } catch {
       return null;
+    }
+  }
+
+  /** `.swarmforge/attached`: the role the human is in, rewritten every poll (the scheduler reads its age). */
+  markAttached(role: string | null): void {
+    const file = path.join(this.root, ".swarmforge", "attached");
+    try {
+      if (role === null) rmSync(file, { force: true });
+      else writeFileSync(file, `${role}\n`);
+    } catch (err) {
+      log.warn({ event: "attached_mark_failed", role, err: errMessage(err) }, "cannot mark attached role");
     }
   }
 

@@ -78,6 +78,8 @@ export interface TuiIO {
   stopSwarm(): Promise<void>;
   /** Ask the scheduler to launch a parked (or failed) role, resuming its session. */
   requestWake(role: string): void;
+  /** Tell the scheduler the human is inside this role's terminal (null: nobody). */
+  markAttached(role: string | null): void;
   /** Every delivered handoff with its summary, oldest first. */
   readHistory(): HistoryEntry[];
   /** The role's screen when it last finished a turn, or null. */
@@ -122,6 +124,8 @@ export class App {
   private herdrFailures = 0;
   /** A parked role that Enter asked to wake; its terminal opens once it runs. */
   waking: { role: string; since: number } | null = null;
+  /** The role whose terminal the human is in, while attached. */
+  attachedRole: string | null = null;
   history: HistoryEntry[] = [];
   lastAnswers: Record<string, string | null> = {};
   /** The full history of one role, opened with `h`; null when closed. */
@@ -351,6 +355,9 @@ export class App {
 
   poll(): void {
     if (this.stopping) return;
+    // Heartbeat: while the human is in a terminal the scheduler never stops
+    // that agent or types into it (an agent waiting for input looks idle).
+    if (this.view === "attached" && this.attachedRole) this.io.markAttached(this.attachedRole);
     void this.refreshHerdrAndAgents();
     this.checkSocket();
     this.checkSize();
@@ -511,6 +518,8 @@ export class App {
       lifecycle: agent.lifecycle,
       socket: this.io.socketPath(),
     });
+    this.attachedRole = agent.role;
+    this.io.markAttached(agent.role);
     this.beginAttach();
     let result: AttachResult;
     try {
@@ -550,6 +559,8 @@ export class App {
 
   resumeAfterDetach(result: AttachResult): void {
     this.view = "dashboard";
+    this.attachedRole = null;
+    this.io.markAttached(null);
     this.attachError = result.reason === "" ? null : result.reason;
     this.poll();
     this.logViewTransition();

@@ -470,7 +470,8 @@ Todo `git_handoff` (salvo el del specifier al despachar una feature) lleva, desp
 
 - La TUI toma el estado de cada rol (trabajando, esperando, bloqueado) de herdr, por el pane del rol. Cuando un agente pide confirmación suena un aviso, aunque estés dentro de la terminal de otro agente, y se repite cada 2 minutos mientras siga esperando (`SWARMTUI_REMIND_MS`, `0` avisa una sola vez).
 - Al arrancar, el swarm instala la integración de herdr de cada agente configurado que la tenga (`claude`, `opencode`, `codex`, `copilot`, `grok`, `hermes`, `pi`), para que el estado lo informe el agente y no se adivine leyendo la pantalla. `kiro-cli` no tiene integración: su estado depende de la lectura de pantalla y puede tardar en reflejarse.
-- Los roles se estacionan al quedar libres. El specifier, que conversa con vos, se estaciona tras 2 minutos inactivo sin trabajo pendiente (`SWARMFORGE_SPECIFIER_IDLE_MS`); cuando le llega trabajo o le das `Enter` en la TUI, retoma su sesión.
+- Los roles se estacionan al quedar libres. El specifier, que conversa con vos, se estaciona tras 2 minutos inactivo sin trabajo pendiente (`SWARMFORGE_SPECIFIER_IDLE_MS`), contados desde que salís de su terminal; cuando le llega trabajo o le das `Enter` en la TUI, retoma su sesión.
+- Mientras estás dentro de la terminal de un agente (desde la TUI), el swarm nunca lo detiene ni escribe en ella, aunque el agente figure inactivo porque está esperando que leas o escribas. Si le llega trabajo mientras tanto, el aviso se escribe cuando salís.
 
 ## Plan de features
 
