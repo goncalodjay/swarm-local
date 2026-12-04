@@ -68,6 +68,11 @@ class FakeIO implements TuiIO {
     return this.lastAnswers[role] ?? null;
   }
 
+  attachedMarks: (string | null)[] = [];
+  markAttached(role: string | null): void {
+    this.attachedMarks.push(role);
+  }
+
   wakeRequests: string[] = [];
   requestWake(role: string): void {
     this.wakeRequests.push(role);
@@ -916,4 +921,24 @@ test("h opens the selected agent's history, scrolls, and h or Esc close it", asy
   await app.press("esc");
   assert.equal(app.historyView, null);
   assert.equal(app.selection, 1);
+});
+
+test("while the human is in a terminal the TUI keeps telling the scheduler, and clears it on leaving", async () => {
+  const io = new FakeIO();
+  const app = new App(io);
+  app.start();
+  app.selection = 0;
+  app.focus = "agents";
+  const attaching = app.press("enter");
+  assert.deepEqual(io.attachedMarks, ["specifier"]);
+  app.poll();
+  app.poll();
+  assert.deepEqual(io.attachedMarks, ["specifier", "specifier", "specifier"]);
+  io.detach();
+  await attaching;
+  assert.equal(io.attachedMarks.at(-1), null);
+  assert.equal(app.attachedRole, null);
+  const before = io.attachedMarks.length;
+  app.poll();
+  assert.equal(io.attachedMarks.length, before);
 });

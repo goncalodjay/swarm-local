@@ -194,19 +194,80 @@ class SchedulerTest(unittest.TestCase):
         self.s.tick(self.state)
         self.assertEqual(self.state["coder"]["status"], "running")
 
-    def test_specifier_is_parked_quickly_once_it_forwarded_work(self):
+    def test_the_specifier_keeps_its_long_grace_after_it_forwarded_work(self):
+        # The human may be reading its answer or writing the next message.
+        self.s.tick(self.state)
+        self.s.on_sent(self.state, "specifier", "login")
+        self.assertEqual(self.state["specifier"]["task"], "login")
+        self.clock.now += 30
+        self.idle("specifier")
+        self.s.tick(self.state)
+        self.clock.now += 60
+        self.s.tick(self.state)
+        self.assertEqual(self.state["specifier"]["status"], "running")
+        self.clock.now += sched.SPECIFIER_IDLE_S
+        self.s.tick(self.state)
+        self.assertEqual(self.state["specifier"]["status"], "parked")
+
+    def attach(self, role, age=0):
+        path = Path(self.tmp.name) / "attached"
+        path.write_text(role + "\n", encoding="utf-8")
+        os.utime(path, (self.clock.now - age, self.clock.now - age))
+        self.s.attached_file = path
+        return path
+
+    def test_the_pane_the_human_is_in_is_never_stopped(self):
         self.s.tick(self.state)
         self.clock.now += 30
         self.idle("specifier")
+        for _ in range(10):
+            self.attach("specifier")  # the TUI rewrites it every second
+            self.s.tick(self.state)
+            self.clock.now += 60
+        self.assertEqual(self.state["specifier"]["status"], "running")
+        self.assertEqual(self.herdr.stopped, [])
+        self.assertTrue(any(p[0] == "human-attached" for p in self.logs))
+
+    def test_the_quiet_time_counts_from_when_the_human_leaves(self):
+        self.s.tick(self.state)
+        self.clock.now += 30
+        self.idle("specifier")
+        path = self.attach("specifier")
+        self.s.tick(self.state)
+        path.unlink()  # detached
+        self.clock.now += 1
+        self.s.tick(self.state)  # starts the quiet clock
+        self.clock.now += sched.SPECIFIER_IDLE_S - 2
+        self.s.tick(self.state)
+        self.assertEqual(self.state["specifier"]["status"], "running")
+        self.clock.now += 3
+        self.s.tick(self.state)
+        self.assertEqual(self.state["specifier"]["status"], "parked")
+
+    def test_mail_is_never_typed_into_the_pane_the_human_is_in(self):
+        self.s.tick(self.state)
+        self.clock.now += 30
+        self.idle("specifier")
+        write_handoff(self.row("specifier").worktree_path, "new", "a.handoff", task="login")
+        for _ in range(5):
+            self.attach("specifier")
+            self.s.tick(self.state)
+            self.clock.now += 120
+        self.assertEqual(self.herdr.woken, [])
+        self.attach("coder")  # the human moved to another role
         for _ in range(3):
             self.s.tick(self.state)
-            self.clock.now += sched.PARK_GRACE_S
-        self.assertEqual(self.state["specifier"]["status"], "running")
+            self.clock.now += sched.WAKE_BACKOFF_S[0]
+        self.assertEqual(self.herdr.woken[:1], [self.row("specifier").pane_id])
 
-        self.s.on_sent(self.state, "specifier", "login")
-        self.assertEqual(self.state["specifier"]["task"], "login")
+    def test_a_stale_heartbeat_from_a_dead_tui_is_ignored(self):
         self.s.tick(self.state)
-        self.clock.now += sched.PARK_GRACE_S + 1
+        self.clock.now += 30
+        self.idle("specifier")
+        self.attach("specifier", age=sched.ATTACHED_FRESH_S + 5)
+        self.s.tick(self.state)
+        self.clock.now += sched.SPECIFIER_IDLE_S + 1
+        self.attach("specifier", age=sched.ATTACHED_FRESH_S + 5)
         self.s.tick(self.state)
         self.assertEqual(self.state["specifier"]["status"], "parked")
 
@@ -516,12 +577,12 @@ class SchedulerTest(unittest.TestCase):
         self.clock.now += 30
         self.idle("specifier")
         self.s.tick(self.state)
-        self.clock.now += sched.PARK_GRACE_S + 1
+        self.clock.now += sched.SPECIFIER_IDLE_S + 1
         self.s.tick(self.state)
         self.assertEqual(self.state["specifier"]["status"], "running")
         self.assertTrue(any(p[0] == "park-pending" for p in self.logs))
         self.herdr.stop_works = True
-        self.clock.now += sched.PARK_GRACE_S + 1
+        self.clock.now += sched.SPECIFIER_IDLE_S + 1
         self.s.tick(self.state)
         self.assertEqual(self.state["specifier"]["status"], "parked")
 

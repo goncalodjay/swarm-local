@@ -71,6 +71,11 @@ export class TestIO implements TuiIO {
     return this.lastAnswers[role] ?? null;
   }
 
+  attachedMarks: (string | null)[] = [];
+  markAttached(role: string | null): void {
+    this.attachedMarks.push(role);
+  }
+
   wakeRequests: string[] = [];
   requestWake(role: string): void {
     this.wakeRequests.push(role);

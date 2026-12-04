@@ -272,6 +272,7 @@ def build_scheduler(project_root, log_file, daemon_dir):
         log=lambda *parts: log(log_file, daemon_dir, *parts),
         wake_dir=ctx.state_dir / "wake",
         last_dir=history.history_dir(ctx.state_dir) / "last",
+        attached_file=ctx.state_dir / "attached",
     )
 
 

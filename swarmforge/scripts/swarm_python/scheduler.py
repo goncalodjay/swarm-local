@@ -49,9 +49,16 @@ from .sessions import backend_fingerprint, find_kiro_session, plan_session
 
 PARK_GRACE_S = env_long("SWARMFORGE_PARK_GRACE_MS", 15000) / 1000
 # The specifier talks to the human, so it is not parked the moment it goes
-# quiet: only after this long idle at its prompt with nothing pending. Its
-# session is resumed when work or the human (Enter in the TUI) wakes it.
+# quiet: only after this long idle at its prompt with nothing pending, counted
+# from when the human left its terminal. Its session is resumed when work or
+# the human (Enter in the TUI) wakes it.
 SPECIFIER_IDLE_S = env_long("SWARMFORGE_SPECIFIER_IDLE_MS", 120000) / 1000
+# While the human has a role's terminal open in the TUI, the TUI rewrites
+# `.swarmforge/attached` (the role's name) every second. herdr reports an agent
+# waiting at its prompt as idle, including while the human reads, thinks or
+# types, so that pane is never stopped and never typed into. A heartbeat older
+# than this means the TUI is gone (crashed, killed) and is ignored.
+ATTACHED_FRESH_S = 10
 # Right after a launch the pane still shows its shell until the wrapper
 # execs the agent; do not read that as "the agent exited".
 START_GRACE_S = 20
@@ -154,7 +161,7 @@ def next_task(worktree: Path, fallback: str) -> str:
 
 class Scheduler:
     def __init__(self, rows, herdr, launcher, log, clock=time.time, sleep=time.sleep,
-                 kiro_lookup=find_kiro_session, wake_dir=None, last_dir=None):
+                 kiro_lookup=find_kiro_session, wake_dir=None, last_dir=None, attached_file=None):
         """rows: RoleRow list in config order (index 0 is the specifier).
         herdr: object with pane_statuses() -> {pane_id: status},
                foreground(pane_id) -> (pgid, shell_pid),
@@ -173,6 +180,7 @@ class Scheduler:
         # `<last_dir>/<role>.txt`: the role's screen when it last finished a
         # turn (its last answer, whatever the agent), for the TUI.
         self.last_dir = Path(last_dir) if last_dir else None
+        self.attached_file = Path(attached_file) if attached_file else None
         self._logged = {}       # key -> (signature, time) for rate-limited logs
         self._fg_unknown = {}   # role -> clock() since which the foreground has been continuously unknown
         self._stops_this_tick = 0
@@ -240,6 +248,18 @@ class Scheduler:
                 self._log_limited(("tick-error", row.role), f"{type(e).__name__}:{e}",
                                   "tick-error", row.role, repr(e))
 
+    def _human_in(self, role, now) -> bool:
+        """True while the human has this role's terminal open in the TUI."""
+        if self.attached_file is None:
+            return False
+        try:
+            stat = self.attached_file.stat()
+            if now - stat.st_mtime > ATTACHED_FRESH_S:
+                return False
+            return self.attached_file.read_text(encoding="utf-8").strip() == role
+        except (OSError, ValueError):
+            return False
+
     def _take_wake_request(self, role) -> bool:
         if self.wake_dir is None:
             return False
@@ -286,14 +306,24 @@ class Scheduler:
             st["fast_exits"] = 0
         self._record_kiro_session(row, st, now)
         idle = statuses.get(row.pane_id) in IDLE_STATUSES
+        if self._human_in(row.role, now):
+            # The human is in this terminal: "idle" only means the agent waits
+            # for them. Never stop it or type into it; the quiet time counts
+            # from when they leave.
+            st["idle_since"] = None
+            st["idle_ticks"] = 0
+            self._log_limited(("human-in", row.role), "x", "human-attached", row.role,
+                              f"pending={pending}", "not parking or typing into this pane")
+            return True
         st["idle_ticks"] = st["idle_ticks"] + 1 if idle else 0
         if not self._wake_if_mail_is_waiting(index, row, st, idle, statuses, now):
             return False  # woke it too often in vain: it was stopped, relaunch
         self._remind_stale_task(index, row, st, idle, now)
         parkable = not pending and idle
-        # The specifier is parked quickly once it handed work on; while it is
-        # only talking to the human, after a longer quiet spell.
-        grace = PARK_GRACE_S if (index > 0 or st["sent_since_launch"]) else SPECIFIER_IDLE_S
+        # The specifier is the human's conversation: it always gets the long
+        # quiet spell, even after it handed work on (the human may be reading
+        # its answer or writing the next message).
+        grace = PARK_GRACE_S if index > 0 else SPECIFIER_IDLE_S
         if not parkable:
             st["idle_since"] = None
             return True
