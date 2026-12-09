@@ -589,6 +589,8 @@ swarmforge-architect
 
 Si el worktree ya tiene `.git`, no se recrea automáticamente. El arranque no equivale a borrar y reconstruir las ramas de trabajo.
 
+Si el proyecto se copió o movió (otra carpeta u otra máquina, por ejemplo `/Users/...` a `/home/...`), el `.git` de cada worktree y el registro `.git/worktrees/<rol>/gitdir` todavía nombran la ruta vieja. Antes del `git worktree prune`, `prepare_worktrees()` reescribe los dos enlaces hacia la ruta actual. No usa `git worktree repair` porque ese comando sigue los enlaces viejos: si el original todavía existe, le quita sus worktrees para dárselos a la copia, y en git 2.34 además deja la copia apuntando al original.
+
 ### 7.4 Rutas derivadas
 
 [paths.py](../swarmforge/scripts/swarm_python/paths.py) centraliza el `Context`: raíz, scripts, worktrees, configuración, prompts, daemon y nombre de sesión.
@@ -1858,12 +1860,10 @@ Los scripts ejecutan `.ts` con `node`; la versión/configuración de Node debe s
 
 ### 21.7 CI y distribución
 
-[ci.yml](../.github/workflows/ci.yml) hace sintaxis Bash, compile-check de Python y build TUI en Linux.
+[ci.yml](../.github/workflows/ci.yml) hace sintaxis Bash, compile-check de Python, las suites Python en macOS (3.12) y en Linux (3.10 y 3.12), y el build y los tests de la TUI en Linux.
 
 Limitaciones actuales visibles:
 
-- No ejecuta las suites Python de 401 y 38 tests.
-- No ejecuta la suite de 186 pruebas TUI.
 - El compile-check Python termina con `|| true`, lo que puede ocultar fallos.
 - No hay verificación equivalente de todo el runtime Windows dentro de ese workflow de CI.
 

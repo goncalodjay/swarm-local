@@ -23,7 +23,8 @@ jobs:
 
   macos:
     name: macOS (bash 3.2 + python tests)
-    runs-on: macos-latest
+    # Pinned: the macos-latest (macos-26) pool left jobs queued until cancelled.
+    runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
       - name: Bootstrap scripts parse under the system bash 3.2
@@ -42,6 +43,25 @@ jobs:
           python-version: '3.12'
       - name: Python tests
         run: |
+          python -m pip install -q pytest
+          python -m pytest -q tests
+
+  linux:
+    name: Linux (python 3.10 + 3.12 tests)
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ['3.10', '3.12']
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Python tests
+        run: |
+          git config --global user.name ci
+          git config --global user.email ci@example.com
           python -m pip install -q pytest
           python -m pytest -q tests
 
@@ -67,6 +87,9 @@ jobs:
         run: |
           bun install
           bun run build
+      - name: TUI tests on Linux
+        working-directory: tui
+        run: bun run test
       - name: Upload linux-x64 artifact
         uses: actions/upload-artifact@v4
         with:

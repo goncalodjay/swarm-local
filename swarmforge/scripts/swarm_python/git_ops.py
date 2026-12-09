@@ -47,7 +47,43 @@ def _restore_aside(aside: Path, target: Path):
         pass
 
 
+def _adopt_copied_worktrees(working_dir: Path, roles):
+    """Relink the role worktrees of a project that was copied or moved
+    (/Users/... -> /home/..., or a second copy on the same machine).
+
+    A copied worktree's .git file and this repository's record of it still
+    name the original paths. Both links are rewritten here, not with
+    `git worktree repair`: that command follows them, and when the original
+    project still exists it relinks the original's worktrees to the copy
+    (and on git 2.34 leaves the copy pointing at the original)."""
+    common = sh_out(["git", "-C", str(working_dir), "rev-parse", "--git-common-dir"])
+    if not common:
+        return
+    records = (Path(working_dir) / common).resolve() / "worktrees"
+    for r in roles:
+        if r.worktree_name in ("none", "master"):
+            continue
+        worktree = Path(r.worktree_path).resolve()
+        dotgit = worktree / ".git"
+        try:
+            text = dotgit.read_text(encoding="utf-8").strip() if dotgit.is_file() else ""
+        except OSError:
+            continue
+        if not text.startswith("gitdir:"):
+            continue
+        record = records / Path(text[len("gitdir:"):].strip()).name
+        if not (record / "HEAD").is_file():
+            continue  # not a worktree of this repository: the recovery below handles it
+        try:
+            dotgit.write_text(f"gitdir: {record}\n", encoding="utf-8")
+            (record / "gitdir").write_text(f"{dotgit}\n", encoding="utf-8")
+        except OSError:
+            continue
+
+
 def prepare_worktrees(working_dir: Path, roles):
+    # Before prune: a copied project's worktrees would look missing.
+    _adopt_copied_worktrees(working_dir, roles)
     # A registered worktree whose folder vanished blocks re-adding it.
     sh(["git", "-C", str(working_dir), "worktree", "prune"])
     for r in roles:

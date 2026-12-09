@@ -228,7 +228,7 @@ cmd_update() {
       latest="$branch-$(git ls-remote "https://github.com/$repo.git" "refs/heads/$branch" 2>/dev/null | awk '{print substr($1,1,7)}')"
     else
       latest="$(curl -fsSL "https://api.github.com/repos/$repo/releases/latest" 2>/dev/null \
-        | sed -n 's/^[[:space:]]*"tag_name":[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1 || true)"
+        | tr -d '\n' | grep -o '"tag_name":[[:space:]]*"[^"]*"' | head -n 1 | sed 's/.*"\([^"]*\)"$/\1/' || true)"
       if [ -z "$latest" ]; then
         local def sha
         def="$(info_field branch)"
@@ -304,6 +304,16 @@ swarm_passthrough() { # swarm_passthrough <dir-or-empty> <swarm args...>
   exec ./swarm "$@"
 }
 
+# binary_os <file>: the OS a native executable was built for, from its first
+# bytes (linux, darwin, windows), or nothing.
+binary_os() {
+  case "$(od -An -tx1 -N4 "$1" 2>/dev/null | tr -d ' \n')" in
+    7f454c46) echo linux ;;
+    cffaedfe | feedfacf | cafebabe) echo darwin ;;
+    4d5a*) echo windows ;;
+  esac
+}
+
 cmd_doctor() {
   local p="" status=0 b py agent
   info "${C_BOLD}swarm-kura $(kura_version)${C_RESET} · $(host_triple) · $ROOT"
@@ -323,6 +333,15 @@ cmd_doctor() {
   done
   case "$(uname -s)" in
     Darwin) have caffeinate && ok "caffeinate (evita que el Mac se duerma con el swarm corriendo)" ;;
+    Linux)
+      if have systemd-inhibit && systemd-inhibit --what=sleep:idle --who=swarm-kura --why=doctor true >/dev/null 2>&1; then
+        ok "systemd-inhibit (evita que el equipo se suspenda con el swarm corriendo)"
+      else
+        warn "sin systemd-inhibit utilizable: el equipo puede suspenderse con el swarm corriendo"
+      fi
+      if have notify-send; then ok "notify-send (avisos cuando un agente te espera)"
+      else warn "falta notify-send (paquete libnotify) y un demonio de notificaciones (mako, dunst, swaync): sin avisos de escritorio"; fi
+      ;;
   esac
 
   info ""
@@ -344,8 +363,14 @@ cmd_doctor() {
     for agent in $used; do
       if have "$agent"; then ok "agente configurado: $agent"; else bad "agente configurado pero no instalado: $agent"; status=1; fi
     done
-    if [ -f "$p/.swarmforge/tui/swarm-tui" ] || [ -f "$p/.swarmforge/tui/swarm-tui.exe" ]; then ok "TUI instalada"
-    else bad "falta la TUI (.swarmforge/tui); repará con: swarm-kura update --force"; status=1; fi
+    local tui="$p/.swarmforge/tui/swarm-tui" tui_os host_os
+    [ -f "$tui" ] || tui="$tui.exe"
+    host_os="$(host_triple)"; host_os="${host_os%%-*}"
+    tui_os="$(binary_os "$tui")"
+    if [ ! -f "$tui" ]; then bad "falta la TUI (.swarmforge/tui); repará con: swarm-kura update --force"; status=1
+    elif [ -n "$tui_os" ] && [ "$tui_os" != "$host_os" ]; then
+      bad "la TUI del proyecto es de $tui_os y este equipo es $host_os (¿proyecto copiado de otra máquina?); repará con: swarm-kura update --force"; status=1
+    else ok "TUI instalada"; fi
     local tc="$p/.swarmforge/toolchain"
     if [ -f "$tc/PLATFORM" ]; then
       if [ "$(tr -d '\r\n' <"$tc/PLATFORM")" = "$(host_triple)" ]; then ok "toolchain Gherkin ($(host_triple))"
