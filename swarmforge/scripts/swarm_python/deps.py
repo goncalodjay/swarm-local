@@ -76,6 +76,31 @@ def is_elf(path):
         return False
 
 
+# Executable formats by their first bytes; the Mach-O ones are thin 64-bit
+# (both byte orders) and universal binaries.
+_BINARY_MAGIC = (
+    (ELF_MAGIC, "linux"),
+    (b"\xcf\xfa\xed\xfe", "darwin"),
+    (b"\xfe\xed\xfa\xcf", "darwin"),
+    (b"\xca\xfe\xba\xbe", "darwin"),
+    (b"MZ", "windows"),
+)
+
+
+def binary_os(path):
+    """The OS an executable was built for ('linux', 'darwin', 'windows'), or
+    '' when it is not a native binary or cannot be read."""
+    try:
+        with open(path, "rb") as fh:
+            head = fh.read(4)
+    except OSError:
+        return ""
+    for magic, system in _BINARY_MAGIC:
+        if head.startswith(magic):
+            return system
+    return ""
+
+
 def resolve_tool(bin_dir, name, system=None):
     """Path of tool `name`: a `.exe`/`.cmd`/`.bat` wrapper next to the binary
     wins on Windows, then the bare file, then whatever PATH offers. '' if none.

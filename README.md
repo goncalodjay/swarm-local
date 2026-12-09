@@ -86,10 +86,27 @@ curl -fsSL https://raw.githubusercontent.com/goncalodjay/swarm-local/master/inst
 
 - Detecta el gestor de paquetes: `apt-get` (Debian/Ubuntu), `dnf`/`yum` (Fedora/RHEL), `pacman` (Arch), `zypper` (openSUSE) o `apk` (Alpine). Usa `sudo` solo para instalar paquetes, después de preguntarte.
 - Si tu distro trae Python < 3.10, instalá uno más nuevo con `pyenv`, `mise` o `uv`. Los scripts lo encuentran solos, o podés forzarlo con `SWARMFORGE_PYTHON=/ruta/python3.12`.
-- `herdr` se instala con `curl -fsSL https://herdr.dev/install.sh | sh`. `engram` sale de Homebrew si tenés Linuxbrew; si no, el instalador te pasa el enlace a su [guía de instalación](https://github.com/Gentleman-Programming/engram/blob/main/docs/INSTALLATION.md).
+- `herdr` se instala con `curl -fsSL https://herdr.dev/install.sh | sh`. `engram` sale de Homebrew si tenés Linuxbrew; si no, el instalador baja el binario de la [última release de engram](https://github.com/Gentleman-Programming/engram/releases), verifica su `checksums.txt` y lo deja en `~/.local/bin`.
 - Soporta `x86_64` y `aarch64` (Raspberry Pi 64-bit, Graviton, etc.).
 - El `PATH` se agrega a `~/.bashrc`, `~/.zshrc` o `~/.config/fish/conf.d/swarm-kura.fish`, según tu shell.
 - WSL funciona igual que Linux.
+- Mientras corre el swarm, `systemd-inhibit --what=sleep:idle` evita que el equipo se suspenda (en Hyprland, `hypridle` respeta esos bloqueos salvo que tengas `ignore_systemd_inhibit = true`).
+- Los avisos de escritorio usan `notify-send`: instalá `libnotify` y tené un demonio de notificaciones corriendo (`mako`, `dunst` o `swaync` en Hyprland). Sin eso el swarm funciona igual, sin avisos.
+- `swarm-kura doctor` revisa las dos cosas.
+
+### Pasar tus proyectos de otra máquina (por ejemplo, de macOS a Linux)
+
+1. En la máquina vieja, terminá o pausá el trabajo en curso y frená el swarm: `swarm-kura stop`.
+2. Copiá cada proyecto **con** `.swarmforge/` y `.worktrees/` (por ejemplo `rsync -a proyecto/ nueva:~/dev/proyecto/`). Un `git clone` solo trae lo commiteado: perdés las ramas `swarmforge-*` sin pushear y el estado del swarm.
+3. En la máquina nueva, instalá `swarm-kura` (arriba) y los CLIs de los agentes que usás, e iniciá sesión en cada uno (`claude`, `codex login`, `kiro-cli login`, `opencode auth login`...).
+4. En cada proyecto, corré `swarm-kura update --force`. Reinstala la TUI y el toolchain Gherkin compilados para este sistema; los de la otra máquina no funcionan acá. `swarm-kura doctor` te avisa si quedó alguno de otra plataforma, y `./swarm` se niega a abrir una TUI de otro sistema.
+5. Arrancá con `swarm-kura run`. Al iniciar, el swarm reengancha los worktrees a la ruta nueva (por ejemplo de `/Users/vos/...` a `/home/vos/...`) sin perder sus ramas ni commits. Si dejaste una copia del proyecto en la misma máquina, el original conserva los suyos.
+
+Qué no viaja:
+
+- Las conversaciones de los agentes: cada CLI las guarda en tu home y por ruta. El primer `--resume` falla y el swarm relanza ese rol con una sesión nueva; el trabajo y el plan siguen en el proyecto.
+- Las aprobaciones de plan (`~/.swarmforge/approvals`) van atadas a la ruta del proyecto: volvé a aprobar con `swarm-kura plan approve`.
+- Las skills globales que instalaste fuera del swarm (`~/.agents/skills`, `~/.claude/skills`, `~/.kiro/skills`): copialas o reinstalalas. Las del banco del swarm viajan con el proyecto.
 
 ### Windows
 
@@ -306,7 +323,7 @@ El instalador revisa todo esto y ofrece instalar lo que falte.
 | `python3` | 3.10 | `brew install python@3.12` (el sistema trae 3.9) | gestor de paquetes, o pyenv/mise/uv | `winget install Python.Python.3.12` |
 | `git`, `curl`, `tar` | — | ya vienen (o `xcode-select --install`) | gestor de paquetes | Git for Windows |
 | `herdr` | última estable | `brew install herdr` | `curl -fsSL https://herdr.dev/install.sh \| sh` | `irm https://herdr.dev/install.ps1 \| iex` |
-| `engram` | última estable | `brew install gentleman-programming/tap/engram` | [guía de Engram](https://github.com/Gentleman-Programming/engram/blob/main/docs/INSTALLATION.md) | [guía de Engram](https://github.com/Gentleman-Programming/engram/blob/main/docs/INSTALLATION.md) |
+| `engram` | última estable | `brew install gentleman-programming/tap/engram` | lo baja el instalador desde la [release de engram](https://github.com/Gentleman-Programming/engram/releases) (con checksum) | [guía de Engram](https://github.com/Gentleman-Programming/engram/blob/main/docs/INSTALLATION.md) |
 | CLIs de agentes | — | solo los que uses: `claude`, `codex`, `opencode`, `pi`, `hermes`, `copilot`, `grok`, `kiro-cli` | | |
 
 Bun y Node solo hacen falta para compilar la TUI cuando no hay binario publicado, y de eso se encarga el instalador. El binario de la TUI no necesita ningún runtime.

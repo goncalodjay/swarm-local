@@ -13,9 +13,11 @@ from swarm_python import agent_state
 from swarm_python.ansi import BOLD, CYAN, GREEN, RED, RESET, YELLOW
 from swarm_python.config import AGENT_WINDOW, RoleRow, parse_config
 from swarm_python.deps import (
+    binary_os,
     check_backends,
     check_toolchain,
     command_exists,
+    host_platform,
     require,
     toolchain_report,
     toolchain_summary,
@@ -313,6 +315,13 @@ def run_tui(root: str):
             tui_bundle = windows_bundle
         else:
             fail(f"TUI bundle not found at {tui_bundle}")
+    built_for = binary_os(tui_bundle)
+    if built_for and built_for != host_platform()[0]:
+        fail(
+            f"The TUI in {tui_bundle} was built for {built_for}, not for this "
+            f"{host_platform()[0]} machine (the project was copied from another "
+            f"computer?). Reinstall it with: swarm-kura update --force"
+        )
     print(f"{GREEN}Starting SwarmForge TUI in {RESET}{root}")
     os.chdir(str(root))
     # The TUI is a self-contained binary; it needs no interpreter on PATH.

@@ -187,6 +187,9 @@ linux_pkg_cmd() { # linux_pkg_cmd <package...>
   esac
 }
 
+# Python's package is `python` on Arch and `python3` elsewhere.
+linux_python_pkg() { [ "$LINUX_PM" = pacman ] && echo python || echo python3; }
+
 # Missing deps as parallel lists: name, install command ("" = manual only), hint.
 DEP_NAMES=()
 DEP_CMDS=()
@@ -194,6 +197,36 @@ DEP_HINTS=()
 add_missing() { DEP_NAMES+=("$1"); DEP_CMDS+=("$2"); DEP_HINTS+=("$3"); }
 
 ENGRAM_DOC="https://github.com/Gentleman-Programming/engram/blob/main/docs/INSTALLATION.md"
+ENGRAM_REPO="Gentleman-Programming/engram"
+# DEP_CMDS marker: install engram from its GitHub release (Linux without Homebrew).
+ENGRAM_RELEASE="@engram-release"
+
+# The latest engram release for this Linux machine, checked against the
+# release's checksums.txt, into $BIN_DIR.
+install_engram_release() {
+  local tag ver arch asset base tmp expected
+  case "$ARCH" in x64) arch=amd64 ;; arm64) arch=arm64 ;; *) return 1 ;; esac
+  tag="$(curl_api "https://api.github.com/repos/$ENGRAM_REPO/releases/latest" | json_field tag_name)"
+  [ -n "$tag" ] || { warn "no se pudo consultar la última versión de engram"; return 1; }
+  ver="${tag#v}"
+  asset="engram_${ver}_linux_${arch}.tar.gz"
+  base="https://github.com/$ENGRAM_REPO/releases/download/$tag"
+  tmp="$(mktemp -d)"
+  if ! curl -fsSL --retry 2 -o "$tmp/$asset" "$base/$asset" \
+    || ! curl -fsSL --retry 2 -o "$tmp/checksums.txt" "$base/checksums.txt"; then
+    rm -rf "$tmp"; warn "no se pudo descargar $asset"; return 1
+  fi
+  expected="$(awk -v a="$asset" '$2 == a { print $1 }' "$tmp/checksums.txt")"
+  if [ -z "$expected" ] || [ "$(sha256_of "$tmp/$asset")" != "$expected" ]; then
+    rm -rf "$tmp"; warn "el checksum de $asset no coincide; no se instaló"; return 1
+  fi
+  tar -xzf "$tmp/$asset" -C "$tmp" engram && mkdir -p "$BIN_DIR" \
+    && install -m 0755 "$tmp/engram" "$BIN_DIR/engram"
+  local rc=$?
+  rm -rf "$tmp"
+  [ "$rc" = 0 ] && ok "engram $tag instalado en $BIN_DIR/engram"
+  return "$rc"
+}
 
 plan_dependencies() {
   [ "$OS" = linux ] && detect_linux_pm || true
@@ -209,7 +242,7 @@ plan_dependencies() {
   if ! modern_python >/dev/null; then
     case "$OS" in
       darwin) add_missing "python>=3.10" "${BREW:+$BREW install python@3.12}" "macOS trae Python 3.9; hace falta >= 3.10 (brew install python@3.12)" ;;
-      linux) add_missing "python>=3.10" "$(linux_pkg_cmd python3)" "si tu distro trae < 3.10, usá pyenv/mise/uv para instalar 3.12" ;;
+      linux) add_missing "python>=3.10" "$(linux_pkg_cmd "$(linux_python_pkg)")" "si tu distro trae < 3.10, usá pyenv/mise/uv para instalar 3.12" ;;
       windows) add_missing "python>=3.10" "winget install -e --id Python.Python.3.12" "https://www.python.org/downloads/" ;;
     esac
   fi
@@ -233,6 +266,8 @@ plan_dependencies() {
   if ! have engram; then
     if [ -n "$BREW" ] && [ "$OS" != windows ]; then
       add_missing engram "$BREW install gentleman-programming/tap/engram" "$ENGRAM_DOC"
+    elif [ "$OS" = linux ]; then
+      add_missing engram "$ENGRAM_RELEASE" "$ENGRAM_DOC"
     else
       add_missing engram "" "$ENGRAM_DOC"
     fi
@@ -248,7 +283,10 @@ ensure_dependencies() {
   fi
   local i auto=0
   for i in "${!DEP_NAMES[@]}"; do
-    if [ -n "${DEP_CMDS[$i]}" ]; then
+    if [ "${DEP_CMDS[$i]}" = "$ENGRAM_RELEASE" ]; then
+      warn "falta engram → ${C_DIM}se descarga de github.com/$ENGRAM_REPO/releases (con checksum)${C_RESET}"
+      auto=1
+    elif [ -n "${DEP_CMDS[$i]}" ]; then
       warn "falta ${DEP_NAMES[$i]} → ${C_DIM}${DEP_CMDS[$i]}${C_RESET}"
       auto=1
     else
@@ -263,7 +301,9 @@ ensure_dependencies() {
     for i in "${!DEP_NAMES[@]}"; do
       [ -n "${DEP_CMDS[$i]}" ] || continue
       step "Instalando ${DEP_NAMES[$i]}"
-      if ! bash -c "${DEP_CMDS[$i]}" </dev/null; then
+      if [ "${DEP_CMDS[$i]}" = "$ENGRAM_RELEASE" ]; then
+        install_engram_release || warn "instalá engram a mano: $ENGRAM_DOC"
+      elif ! bash -c "${DEP_CMDS[$i]}" </dev/null; then
         warn "falló: ${DEP_CMDS[$i]}"
       fi
     done
@@ -278,6 +318,12 @@ ensure_dependencies() {
 # ---------------------------------------------------------------------------
 # Resolve + download
 # ---------------------------------------------------------------------------
+# json_field <name>: the first string value of that field in the JSON on
+# stdin. GitHub returns some responses on a single line, so no line anchors.
+json_field() {
+  tr -d '\n' | grep -o "\"$1\":[[:space:]]*\"[^\"]*\"" | head -n 1 | sed 's/.*"\([^"]*\)"$/\1/'
+}
+
 curl_api() { # curl_api <url>
   if [ -n "${GITHUB_TOKEN:-}" ]; then
     curl -fsSL --retry 2 -H "Authorization: Bearer $GITHUB_TOKEN" -H "Accept: application/vnd.github+json" "$1"
@@ -300,8 +346,7 @@ resolve_version() {
   if [ -z "$WANT_BRANCH" ]; then
     local tag="$WANT_VERSION"
     if [ -z "$tag" ]; then
-      tag="$(curl_api "https://api.github.com/repos/$REPO/releases/latest" 2>/dev/null \
-        | sed -n 's/^[[:space:]]*"tag_name":[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1 || true)"
+      tag="$(curl_api "https://api.github.com/repos/$REPO/releases/latest" 2>/dev/null | json_field tag_name || true)"
     fi
     if [ -n "$tag" ]; then
       CHANNEL=release
@@ -311,8 +356,7 @@ resolve_version() {
     fi
     [ -z "$WANT_VERSION" ] || die "No se encontró la release $WANT_VERSION en $REPO."
     info "${C_DIM}No hay releases publicadas en $REPO; se instala la rama principal.${C_RESET}"
-    WANT_BRANCH="$(curl_api "https://api.github.com/repos/$REPO" 2>/dev/null \
-      | sed -n 's/^[[:space:]]*"default_branch":[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1 || true)"
+    WANT_BRANCH="$(curl_api "https://api.github.com/repos/$REPO" 2>/dev/null | json_field default_branch || true)"
     WANT_BRANCH="${WANT_BRANCH:-master}"
   fi
   local sha
@@ -383,8 +427,7 @@ ensure_tui() { # make sure $WORK/root/tui/dist/swarm-tui[.exe] exists
   mkdir -p "$root/tui/dist"
   # A published TUI binary from any release works with the branch code too.
   local tag
-  tag="$(curl_api "https://api.github.com/repos/$REPO/releases/latest" 2>/dev/null \
-    | sed -n 's/^[[:space:]]*"tag_name":[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1 || true)"
+  tag="$(curl_api "https://api.github.com/repos/$REPO/releases/latest" 2>/dev/null | json_field tag_name || true)"
   if [ -n "$tag" ] && curl -fsSL --retry 2 -o "$root/tui/dist/swarm-tui$exe" \
     "https://github.com/$REPO/releases/download/$tag/swarm-tui-$TRIPLE.bin" 2>/dev/null; then
     chmod 0755 "$root/tui/dist/swarm-tui$exe"
