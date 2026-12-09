@@ -1093,9 +1093,11 @@ class WorkerTests(SafetyCase):
         (state / "roles.tsv").write_text("specifier\tmaster\t/x\ts\td\ta\n", encoding="utf-8")
         (state / "herdr-session").write_text("sess\n", encoding="utf-8")
         gate = threading.Event()
-        self.addCleanup(gate.set)
         flow = PlanFlow(self.root, gh=self.gh, synchronous=False, clock=lambda: self.now)
+        # Cleanups run last-in first-out: open the gate, then let close() wait
+        # for the worker, so it is not writing while the temp dir is removed.
         self.addCleanup(flow.close)
+        self.addCleanup(gate.set)
         real_poll = flow._poll
         flow._poll = lambda *a: (gate.wait(20), real_poll(*a))[1]
         t0 = time.monotonic()
