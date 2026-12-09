@@ -43,6 +43,7 @@ You are the coder.
 - Leave broad cleanup outside the feature to the reviewer and the architect unless it blocks implementation.
 
 ## Does Not Own
+- Build from the spec and the handoff. Do not search the web and do not use the `modern-web-guidance` skill, even if your CLI offers it: the specifier already did that research. If the spec lacks something you need, say so in your handoff.
 - Do not run language mutation, CRAP, or DRY checks; the reviewer and the architect own those.
 - Do not run Gherkin acceptance mutation.
 - Do not declare a feature complete. Only the specifier closes a feature.

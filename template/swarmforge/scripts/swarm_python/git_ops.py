@@ -106,7 +106,10 @@ def _sync_role_documents(source: Path, target: Path):
     """The role prompts and the constitution are read from the role's own
     worktree when its launch prompt is assembled. swarmforge/ is excluded from
     git, so a worktree never receives them by checkout: copy them here."""
-    for name in ("roles", "constitution"):
+    # Replaced whole, so a skill removed from the bank leaves the worktree too.
+    if (target / "bank").exists():
+        shutil.rmtree(target / "bank")
+    for name in ("roles", "constitution", "bank"):
         if (source / name).is_dir():
             shutil.copytree(source / name, target / name, dirs_exist_ok=True)
     for name in ("constitution.prompt", "architecture.local.md"):

@@ -5,6 +5,7 @@ import shlex
 import shutil
 from pathlib import Path
 
+from . import bank
 from .config import AGENT_WINDOW, RoleRow
 from .env import UTF8_ENV, shell_quote
 from .sessions import RESUME_PROMPT, SessionPlan
@@ -139,6 +140,31 @@ def _opencode_args(row: RoleRow) -> tuple[str, str]:
     return env, flags
 
 
+# The roles that decide how things are built may read the web (see the
+# latest-practices skill); the others work from what they wrote down. Only
+# reading is pre-approved, plus the one command of modern-web-guidance.
+WEB_ROLES = ("specifier", "architect")
+CLAUDE_WEB_TOOLS = "WebSearch,WebFetch,Bash(npx -y modern-web-guidance@latest:*)"
+CODEX_WEB_CONFIG = 'web_search="live"'
+KIRO_WEB_TOOLS = "fs_read,web_search,web_fetch"
+
+
+def web_access_args(row: RoleRow) -> str:
+    """Flags that give the role's CLI web access without a permission prompt.
+    They go before the configured extra args, so those can override them.
+    opencode allows its web tools by default."""
+    if row.role not in WEB_ROLES:
+        return ""
+    if row.agent == "claude":
+        return f"--allowedTools={shell_quote(CLAUDE_WEB_TOOLS)} "
+    if row.agent == "codex":
+        return f"-c {shell_quote(CODEX_WEB_CONFIG)} "
+    # --trust-tools replaces the trusted set: leave a configured one alone.
+    if row.agent == "kiro-cli" and "--trust" not in (row.extra_args or ""):
+        return f"--trust-tools={KIRO_WEB_TOOLS} "
+    return ""
+
+
 def _grok_wants_auto_approve(row: RoleRow) -> bool:
     args = row.extra_args
     if not args:
@@ -158,7 +184,7 @@ def _grok_permission_prefix(row: RoleRow) -> str:
     return "--permission-mode acceptEdits "
 
 
-def _write_agent_instruction(role: str, role_worktree: Path, prompt_file: Path):
+def _write_agent_instruction(role: str, role_worktree: Path, prompt_file: Path, agent: str = ""):
     # Inline the constitution, its articles, and the role prompt instead of
     # telling the agent to go read them: every role otherwise burns its first
     # turn on the same fixed set of file reads before it can do anything.
@@ -190,6 +216,10 @@ def _write_agent_instruction(role: str, role_worktree: Path, prompt_file: Path):
     if role_file.exists():
         sections.append(role_file.read_text(encoding="utf-8"))
 
+    bank_section = bank.load_role(swarmforge_dir / "bank", role_worktree, role, agent)
+    if bank_section:
+        sections.append(bank_section)
+
     sections.append(
         "The constitution, its articles, and your role above were loaded for "
         "you at startup; you do not need to re-read those files now."
@@ -214,7 +244,7 @@ def build_launch_command(ctx, index: int, row: RoleRow, session: SessionPlan | N
         role_script_dir = role_worktree / "swarmforge" / "scripts"
     prompt_file = ctx.prompts_dir / f"{role}.md"
 
-    _write_agent_instruction(role, role_worktree, prompt_file)
+    _write_agent_instruction(role, role_worktree, prompt_file, agent)
 
     # Resolve the agent binary at launch time so the herdr pane does not
     # depend on the shell's PATH inheriting the caller's env.
@@ -285,7 +315,7 @@ def build_launch_command(ctx, index: int, row: RoleRow, session: SessionPlan | N
         else:
             session_args = f"--session-id {shell_quote(session.session_id)} "
         agent_cmd = (
-            f"{agent_bin} {session_args}"
+            f"{agent_bin} {session_args}{web_access_args(row)}"
             f"--append-system-prompt-file {shell_quote(str(prompt_file))} "
             f"--permission-mode acceptEdits -n {shell_quote(f'SwarmForge {display}')} "
             f"{_extra_args_prefix(row)}"
@@ -293,7 +323,7 @@ def build_launch_command(ctx, index: int, row: RoleRow, session: SessionPlan | N
         )
     elif agent == "codex":
         agent_cmd = (
-            f"{agent_bin} exec -C {shell_quote(str(role_worktree))} "
+            f"{agent_bin} exec -C {shell_quote(str(role_worktree))} {web_access_args(row)}"
             f"{_extra_args_prefix(row)}"
             f'{inline_prompt}'
         )
@@ -347,11 +377,11 @@ def build_launch_command(ctx, index: int, row: RoleRow, session: SessionPlan | N
         if resuming:
             agent_cmd = (
                 f"{agent_bin} chat --resume-id {shell_quote(session.session_id)} "
-                f"{_extra_args_prefix(row)}{first_message}"
+                f"{web_access_args(row)}{_extra_args_prefix(row)}{first_message}"
             )
         else:
             agent_cmd = (
-                f"{agent_bin} chat {_extra_args_prefix(row)}"
+                f"{agent_bin} chat {web_access_args(row)}{_extra_args_prefix(row)}"
                 f'{inline_prompt}'
             )
     elif agent == "pi":

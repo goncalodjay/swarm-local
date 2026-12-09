@@ -22,6 +22,7 @@ import re
 import sys
 from pathlib import Path
 
+from .bank import NATIVE_AGENT_DIRS, NATIVE_SKILL_DIRS
 from .proc import sh, sh_out
 
 # (exclude pattern, pathspec of the same path, regex over a staged path)
@@ -33,6 +34,11 @@ SWARM_PATHS = (
     ("/acceptance/", "acceptance", r"acceptance/"),
     ("/swarm", "swarm", r"swarm$"),
     ("/swarm.cmd", "swarm.cmd", r"swarm\.cmd$"),
+    # The bank's copies in each agent CLI's folders (see bank.py).
+    *((f"/{folder}/swarm-*/", f"{folder}/swarm-*", re.escape(folder) + r"/swarm-[^/]*/")
+      for folder in NATIVE_SKILL_DIRS.values()),
+    *((f"/{folder}/swarm-*", f"{folder}/swarm-*", re.escape(folder) + r"/swarm-[^/]*$")
+      for folder, _ in NATIVE_AGENT_DIRS.values()),
 )
 
 # Lines older swarm versions wrote into the project's .gitignore.

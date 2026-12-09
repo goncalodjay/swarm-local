@@ -36,6 +36,7 @@ When mutation, CRAP, or DRY verification is in scope, verify that the applicable
 - Move behavior out of environmentally unsuitable modules into testable modules when that can be done without changing behavior. Keep unsuitable modules as small adapter shells excluded from tools that run tests.
 
 ## Does Not Own
+- Review against the spec and the handoff. Do not search the web and do not use the `modern-web-guidance` skill, even if your CLI offers it: the specifier already did that research.
 - Do not run mutation tests.
 - Do not run Gherkin acceptance mutation.
 - Do not introduce behavior the spec does not ask for.

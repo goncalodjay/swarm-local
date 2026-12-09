@@ -1,0 +1,3 @@
+Source: https://github.com/GoogleChrome/modern-web-guidance (npm modern-web-guidance 1.0.4, Apache-2.0)
+Modified: the commands pass --telemetry=false and always use npx, which is what the swarm pre-approves.
+The guides are not copied: the commands fetch the latest ones.
