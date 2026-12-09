@@ -372,7 +372,10 @@ current_version() {
 }
 
 WORK=""
-cleanup() { [ -n "$WORK" ] && rm -rf "$WORK"; }
+# Must return 0: the EXIT trap's status became the script's, so an early
+# `exit 0` (already up to date) exited 1 and `swarm-kura update` stopped
+# before updating the project.
+cleanup() { if [ -n "$WORK" ]; then rm -rf "$WORK"; fi; return 0; }
 trap cleanup EXIT
 
 download_release_bundle() { # -> $WORK/root
