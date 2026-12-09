@@ -294,6 +294,9 @@ def validate(headers, ordered, sender=None, plan_dir=None):
     if sender == "specifier" and type_ == "note" and "coder" in recipients:
         plan_errors = planlib.note_to_coder_errors(plan_dir or planlib.locate_plan_dir())
 
+    if sender == "architect" and type_ == "git_handoff" and recipients == ["specifier"]:
+        plan_errors = planlib.full_audit_errors(plan_dir or planlib.locate_plan_dir(), task_name)
+
     return {
         "recipients": recipients,
         "canonical-commit": canonical,

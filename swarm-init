@@ -840,6 +840,7 @@ install_toolchain() {
 install_owned_files() {
   local stage="$1" state="$2" role
   replace_dir "$stage/swarmforge/scripts" "$TARGET/swarmforge/scripts" || return 1
+  replace_dir "$stage/swarmforge/bank" "$TARGET/swarmforge/bank" || return 1
   mkdir -p "$TARGET/swarmforge/constitution" "$TARGET/swarmforge/roles" || return 1
   cp -R "$stage/swarmforge/constitution/." "$TARGET/swarmforge/constitution/" || return 1
   cp "$stage/swarmforge/constitution.prompt" "$TARGET/swarmforge/constitution.prompt" || return 1
@@ -920,7 +921,7 @@ run_update() {
   fi
 
   # --- 2. Safety check: what could be lost? --------------------------------
-  local -a owned=(swarmforge/scripts swarmforge/constitution.prompt swarmforge/constitution swarm swarm.cmd)
+  local -a owned=(swarmforge/scripts swarmforge/bank swarmforge/constitution.prompt swarmforge/constitution swarm swarm.cmd)
   for role in "${tmpl_roles[@]}"; do
     owned+=("swarmforge/roles/$role.prompt")
   done
@@ -1075,6 +1076,7 @@ run_update() {
   mkdir -p "$stage/swarmforge/roles"
   cp -R "$TEMPLATE_DIR/swarmforge/scripts" "$stage/swarmforge/scripts"
   cp -R "$TEMPLATE_DIR/swarmforge/constitution" "$stage/swarmforge/constitution"
+  cp -R "$TEMPLATE_DIR/swarmforge/bank" "$stage/swarmforge/bank"
   cp "$TEMPLATE_DIR/swarmforge/constitution.prompt" "$stage/swarmforge/constitution.prompt"
   for role in "${tmpl_roles[@]}"; do
     cp "$TEMPLATE_DIR/swarmforge/roles/$role.prompt" "$stage/swarmforge/roles/$role.prompt"

@@ -65,6 +65,9 @@ DELIVERY_PLAN_FIELDS = ("base_branch", "auto_publish", "auto_next", "flow_versio
 FLOW_VERSION = 1
 BASE_BRANCH_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/-]{0,99}")
 DEFAULT_MAX_REVIEW_ROUNDS = 3
+# Per feature: how the architect reviews security. The first is the default.
+SECURITY_AUDIT_MODES = ("focused", "full")
+FULL_AUDIT_ARTIFACTS = ("REPORT.md", "findings.json")
 
 LINE_GUIDE = 400
 # Warn only when clearly beyond the guide, so ~400 does not become a limit.
@@ -579,6 +582,11 @@ def validate(plan, plan_dir, interview=True):
                 and all(isinstance(x, str) for x in f[list_field])
             ):
                 errors.append(f"Feature {label} field '{list_field}' must be a list of strings.")
+        if "security_audit" in f and f["security_audit"] not in SECURITY_AUDIT_MODES:
+            errors.append(
+                f"Feature {label} field 'security_audit' must be one of "
+                f"{', '.join(SECURITY_AUDIT_MODES)}."
+            )
         if "est_lines" in f and (
             isinstance(f["est_lines"], bool) or not isinstance(f["est_lines"], int)
             or f["est_lines"] < 0
@@ -1326,6 +1334,38 @@ def review_cap_reached(plan_dir, task):
         return _safe_rounds(feature) >= max_review_rounds(plan)
     except PlanError:
         return False
+
+
+def security_audit(plan_dir, task):
+    """(mode, audit directory) of a plan feature, or None when `task` is not
+    one. The plan decides the mode, never the architect."""
+    try:
+        if not task or not exists(plan_dir):
+            return None
+        plan = load(plan_dir)
+        feature = feature_by_id(plan, task)
+    except PlanError:
+        return None
+    if feature is None:
+        return None
+    mode = "full" if feature.get("security_audit") == "full" else "focused"
+    audit_dir = Path(plan_dir).resolve().parent / "security" / str(plan.get("id", "")) / task
+    return mode, audit_dir
+
+
+def full_audit_errors(plan_dir, task):
+    """A feature marked for a full audit is not complete without its report."""
+    audit = security_audit(plan_dir, task)
+    if audit is None or audit[0] != "full":
+        return []
+    missing = [name for name in FULL_AUDIT_ARTIFACTS if not (audit[1] / name).is_file()]
+    if not missing:
+        return []
+    return [
+        f"Feature '{task}' requires the full security audit (security_audit: full): "
+        f"{', '.join(missing)} not found in {audit[1]}. Run all six phases of the "
+        f"security-audit skill with that output directory before completing the feature."
+    ]
 
 
 def note_to_coder_errors(plan_dir):

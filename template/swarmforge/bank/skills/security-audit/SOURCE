@@ -1,0 +1,3 @@
+Source: https://github.com/cloudflare/security-audit-skill
+Commit: c1c8a8c1471069fb0e188eeaff69b8e8db6564a8 (MIT, see LICENSE)
+Unmodified, without its test files. Swarm-specific rules live in roles/architect.prompt.

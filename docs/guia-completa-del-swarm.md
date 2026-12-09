@@ -609,7 +609,8 @@ El orden de ensamblado es:
 2. `swarmforge/constitution/articles/*.prompt`, ordenados por nombre.
 3. `swarmforge/scripts/shared-articles/*.prompt`, ordenados por nombre.
 4. `swarmforge/roles/<rol>.prompt`.
-5. Una aclaración de que las instrucciones ya fueron cargadas.
+5. Las skills y subagentes que el banco le asigna al rol (ver 8.7).
+6. Una aclaración de que las instrucciones ya fueron cargadas.
 
 Secciones separadas por `---` terminan en:
 
@@ -685,6 +686,28 @@ Esto evita depender de `cat` en el PATH del pane. Además, en un arranque fresco
 En este repositorio esos archivos están versionados y los nuevos worktrees nacen con ellos. En un destino con una instalación de `swarmforge/` todavía sin commit, o tras editar prompts solo en el principal, hay que comprobar que los worktrees efectivamente tengan la versión deseada. El ensamblador omite archivos que no existen en lugar de fallar por cada uno.
 
 Por eso, “cambié el prompt en el checkout principal” no prueba que todos los agentes ya lo hayan recibido. Una conversación reanudada tampoco se reinicializa de la misma manera que una fresca.
+
+### 8.7 El banco de skills y subagentes
+
+`swarmforge/bank/` guarda las skills (`skills/<nombre>/SKILL.md`) y los subagentes (`agents/<nombre>.md`) del swarm. `assignments.tsv` dice qué rol usa cada uno y en qué momento. El código está en [bank.py](../swarmforge/scripts/swarm_python/bank.py).
+
+Al lanzar un rol pasan dos cosas:
+
+1. Su prompt recibe una línea por skill y por subagente, con la ruta del archivo. Así funciona con cualquier CLI.
+2. Claude, Codex, Kiro y opencode reciben además una copia en su propia carpeta (`.claude/skills/`, `.agents/skills/`, `.kiro/agents/`...), con el prefijo `swarm-`. Los subagentes se traducen al formato de cada CLI y los de solo lectura quedan sin edición ni shell donde el CLI lo permite. Las copias están en `.git/info/exclude` y el hook pre-commit las rechaza. Nunca se toca una carpeta del proyecto con el mismo nombre.
+
+| Rol | Skills | Subagente |
+|---|---|---|
+| specifier | `how`, `principle-exhaust-the-design-space`, `latest-practices`, `modern-web-guidance` | `swarm-repo-explorer` |
+| coder | `tdd`, `no-comments`, `principle-make-operations-idempotent` | `swarm-comment-critic` |
+| reviewer | `blast-radius`, `principle-fix-root-causes` | |
+| architect | `security-audit`, `latest-practices`, `modern-web-guidance` | |
+
+Solo el specifier y el architect investigan en la web, y solo a ellos se les preaprueba el acceso. El specifier escribe lo que encuentra en la especificación de cada feature, porque el coder y el reviewer trabajan solo con lo que está escrito.
+
+Para sumar una skill: crear su carpeta en `template/swarmforge/bank/skills/`, agregar la línea en `assignments.tsv` y copiar ambos a `swarmforge/bank/`. `swarm-init --update` reemplaza el banco entero.
+
+El architect hace una revisión de seguridad por feature. El campo opcional `"security_audit"` de cada feature en `plan.json` decide cuál: `"focused"` (por defecto, rápida, sobre el cambio) o `"full"` (las seis fases de `security-audit` sobre todo el proyecto). Lo pone el specifier solo cuando la persona lo pide, y cambiarlo exige volver a aprobar el plan. El swarm le pasa el modo al architect en la línea `SECURITY_AUDIT:` y no acepta cerrar una feature `full` sin `REPORT.md` y `findings.json` en `.swarmforge/security/<plan>/<feature>/`.
 
 ## 9. Por qué empieza el specifier
 

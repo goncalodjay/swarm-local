@@ -139,6 +139,21 @@ class UpdateTests(unittest.TestCase):
         self.assertEqual(local.read_text(encoding="utf-8"), "- Tests stay in spec/.\n")
         self.assertTrue((self.project / "swarmforge/scripts/shared-articles/architecture.prompt").is_file())
 
+    def test_update_replaces_the_skill_bank(self):
+        self.make_install()
+        stale = self.project / "swarmforge/bank/skills/removed-skill"
+        stale.mkdir(parents=True)
+        (stale / "SKILL.md").write_text("old", encoding="utf-8")
+        result = run_update(self.project, "--languages", "Go", "--yes")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("swarmforge/bank/skills/removed-skill/SKILL.md", result.stdout + result.stderr)
+        bank = self.project / "swarmforge/bank"
+        self.assertTrue((bank / "assignments.tsv").is_file())
+        self.assertTrue((bank / "skills/blast-radius/SKILL.md").is_file())
+        self.assertFalse(stale.exists())
+        backups = list((self.project / ".swarmforge").glob("backup-*/swarmforge/bank/skills/removed-skill/SKILL.md"))
+        self.assertEqual(len(backups), 1)
+
     def test_update_delivers_the_windows_shims_and_bare_helper_names(self):
         self.make_install()
         result = run_update(self.project, "--languages", "Go")

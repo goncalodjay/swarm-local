@@ -1,0 +1,17 @@
+# Skill bank: which role uses what, and when. One assignment per line,
+# TAB separated: role, kind (skill or agent),
+# name (skills/<name>/ or agents/<name>.md), when.
+reviewer	skill	blast-radius	on every coder handoff, after reading the diff and before deciding the verdict
+specifier	skill	how	at startup, before the interview of each new feature request, and for how-it-works or placement questions
+specifier	agent	repo-explorer	launched by the how skill
+coder	skill	no-comments	while writing code, and before committing every handoff
+coder	agent	comment-critic	launched by the no-comments skill
+architect	skill	security-audit	in the security review of every feature, in the mode its SECURITY_AUDIT line names
+coder	skill	tdd	for every behavior slice and every defect you are sent back
+coder	skill	principle-make-operations-idempotent	when you write commands, lifecycle steps, jobs or loops that can crash, restart or retry
+reviewer	skill	principle-fix-root-causes	when you find a defect, and when you judge a fix from the coder
+specifier	skill	principle-exhaust-the-design-space	during the interview, on a UI or architecture decision with no precedent in the codebase
+specifier	skill	latest-practices	before settling a technical or UI decision in the interview
+specifier	skill	modern-web-guidance	whenever the work involves HTML, CSS or client-side JavaScript
+architect	skill	latest-practices	in the architecture review, for the stack the feature touches
+architect	skill	modern-web-guidance	whenever the work involves HTML, CSS or client-side JavaScript

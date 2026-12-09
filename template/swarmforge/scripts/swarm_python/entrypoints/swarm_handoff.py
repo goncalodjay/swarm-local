@@ -273,6 +273,18 @@ def _descent_warning(plan_dir, task, commit):
     )
 
 
+def _with_security_audit(plan_dir, task, body):
+    """Tell the architect which security review the plan asks for."""
+    audit = planlib.security_audit(plan_dir, task)
+    if audit is None:
+        return body
+    mode, audit_dir = audit
+    lines = f"SECURITY_AUDIT: {mode}"
+    if mode == "full":
+        lines += f"\nAudit directory: {audit_dir}"
+    return f"{lines}\n\n{body}" if body else lines
+
+
 def apply_feature_transition(sender, headers, recipients, canonical_commit, extra_body):
     """Status move for coder/reviewer/architect handoffs of a plan feature.
     Returns (transition, extra_body); transition is None for legacy tasks.
@@ -282,6 +294,8 @@ def apply_feature_transition(sender, headers, recipients, canonical_commit, extr
     if headers.get("type") != "git_handoff" or not task:
         return None, extra_body
     plan_dir = planlib.locate_plan_dir()
+    if sender == "reviewer" and recipients == ["architect"]:
+        extra_body = _with_security_audit(plan_dir, task, extra_body)
     metrics = None
     if sender == "coder" and recipients == ["reviewer"] and planlib.exists(plan_dir):
         try:
