@@ -23,7 +23,8 @@ jobs:
 
   macos:
     name: macOS (bash 3.2 + python tests)
-    runs-on: macos-latest
+    # Pinned: the macos-latest (macos-26) pool left jobs queued until cancelled.
+    runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
       - name: Bootstrap scripts parse under the system bash 3.2
