@@ -109,6 +109,12 @@ message: <one line, max 80 chars>
   work you forward from that task.
 - If it prints `BATCH: <path>`, treat each printed `BATCH_ITEM` as part of the
   current batch in helper-delivered order.
+- A delivered payload line `merge_and_process <sender> <commit>` is an
+  instruction, not a command or helper: there is no executable by that name,
+  so never look for one on `PATH` or report it missing. It means: in your own
+  worktree run `git merge <commit>` (it fast-forwards when your branch is
+  behind), then process the rest of the payload as your task. If the merge
+  conflicts, stop and tell the user instead of resolving it by guesswork.
 - Use only the task information printed by the helper scripts.
 - If a pane wake-up arrives while already working on a task, ignore it.
 - When the task or batch is fully complete, run `done_with_current`.
