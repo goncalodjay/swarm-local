@@ -4,6 +4,9 @@ on:
   push:
     branches: [master, main]
   pull_request:
+  schedule:
+    - cron: '0 6 * * 1'
+  workflow_dispatch:
 
 jobs:
   bash-syntax:
@@ -21,21 +24,40 @@ jobs:
           bash -n swarm
           bash -n template/swarm
 
-  macos:
-    name: macOS (bash 3.2 + python tests)
-    # Pinned: the macos-latest (macos-26) pool left jobs queued until cancelled.
-    runs-on: macos-15
+  bash32:
+    name: bash 3.2 (parse + swarm-init guard)
+    # Real bash 3.2 (what macOS ships as /bin/bash) in a container: runs on
+    # Linux, so it never waits on the scarce macOS runner pool.
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
-      - name: Bootstrap scripts parse under the system bash 3.2
+      - name: Bootstrap scripts parse under bash 3.2
         run: |
-          /bin/bash -n install.sh
-          /bin/bash -n bin/swarm-kura
-          /bin/bash -n swarm-init
+          docker run --rm -v "$PWD":/w -w /w bash:3.2 sh -c '
+            set -e
+            bash --version | head -1
+            bash -n install.sh
+            bash -n bin/swarm-kura
+            bash -n swarm-init
+          '
       - name: swarm-init refuses bash 3.2 with a clear message
         run: |
-          PATH=/usr/bin:/bin ./swarm-init --help 2>err.txt && exit 1 || true
-          grep -q "bash >= 4" err.txt || { cat err.txt; exit 1; }
+          docker run --rm -v "$PWD":/w -w /w bash:3.2 sh -c '
+            if bash ./swarm-init --help 2>/tmp/err.txt; then exit 1; fi
+            grep -q "bash >= 4" /tmp/err.txt || { cat /tmp/err.txt; exit 1; }
+          '
+
+  macos:
+    name: macOS (python tests)
+    # Only the BSD-userland differences need a real Mac. The macOS pools are
+    # scarce (macos-latest/macos-15 left jobs queued until cancelled), so this
+    # does not run on PRs: only on master pushes, weekly, or by hand.
+    if: github.event_name != 'pull_request'
+    runs-on: macos-14
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
       - name: Install bash >= 4 (what install.sh does on macOS)
         run: brew install bash
       - uses: actions/setup-python@v5
