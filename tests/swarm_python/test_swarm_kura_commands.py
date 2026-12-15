@@ -74,5 +74,17 @@ class FallbackTests(unittest.TestCase):
         self.assertEqual(result.stdout.strip(), "real: plan approve")
 
 
+
+@unittest.skipIf(shutil.which("bash") is None or os.name == "nt", "needs a POSIX bash")
+class InstallerExitTests(unittest.TestCase):
+    """`swarm-kura update` treats a non-zero installer exit as a failure and
+    stops before updating the project, so "already up to date" must exit 0."""
+
+    def test_an_early_exit_before_the_work_dir_exists_succeeds(self):
+        install = (Path(__file__).resolve().parents[2] / "install.sh").read_text(encoding="utf-8")
+        cleanup = next(line for line in install.splitlines() if line.startswith("cleanup()"))
+        script = f'set -euo pipefail\nWORK=""\n{cleanup}\ntrap cleanup EXIT\nexit 0\n'
+        self.assertEqual(subprocess.run(["bash", "-c", script]).returncode, 0)
+
 if __name__ == "__main__":
     unittest.main()
