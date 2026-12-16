@@ -230,6 +230,27 @@ class RefreshPricingTests(unittest.TestCase):
         self.assertNotIn("ignored", snapshot["models"])
         self.assertEqual(list(self.audit.glob("*.tmp")), [])
 
+    def test_refresh_reads_providers_at_the_root_like_models_dev(self):
+        payload = {
+            "anthropic": {
+                "models": {
+                    "claude-sonnet-5-5": {
+                        "cost": {"input": 3, "output": 15, "cache_read": 0.3, "cache_write": 3.75},
+                    },
+                },
+            },
+            "openai": {"models": {"ignored": {"cost": {"input": 1, "output": 2}}}},
+        }
+        with mock.patch("swarm_python.audit.pricing.urllib.request.urlopen",
+                        return_value=FakeResponse(payload)):
+            ok = pricing.refresh_pricing(self.state, url="https://example.test/api.json")
+        self.assertTrue(ok)
+        snapshot = json.loads((self.audit / "pricing.json").read_text(encoding="utf-8"))
+        self.assertEqual(snapshot["models"]["claude-sonnet-5-5"], {
+            "input": 3, "output": 15, "cache_read": 0.3, "cache_write": 3.75,
+        })
+        self.assertNotIn("ignored", snapshot["models"])
+
     def test_refresh_uses_env_url_override_when_url_is_none(self):
         with mock.patch.dict(os.environ, {"SWARMFORGE_PRICING_URL": "https://env.test/api.json"}), \
                 mock.patch("swarm_python.audit.pricing.urllib.request.urlopen",

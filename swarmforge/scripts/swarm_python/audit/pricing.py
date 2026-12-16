@@ -115,10 +115,11 @@ def resolve_cost(state_dir, model, usage, reported_cost):
 def _extract_models(payload):
     if not isinstance(payload, dict):
         raise ValueError("pricing response is not an object")
-    providers = payload.get("providers")
-    if not isinstance(providers, dict):
-        raise ValueError("pricing response lacks providers")
-    anthropic = providers.get("anthropic")
+    anthropic = payload.get("anthropic")
+    if not isinstance(anthropic, dict):
+        providers = payload.get("providers")
+        if isinstance(providers, dict):
+            anthropic = providers.get("anthropic")
     if not isinstance(anthropic, dict):
         raise ValueError("pricing response lacks the anthropic provider")
     raw_models = anthropic.get("models")
