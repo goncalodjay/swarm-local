@@ -13,6 +13,8 @@ from dataclasses import replace
 
 from swarm_python import agent_state, history
 from swarm_python.acceptance_sync import sync_acceptance
+from swarm_python.audit import pricing as audit_pricing
+from swarm_python.audit import store as audit_store
 from swarm_python.config import parse_config
 from swarm_python.handoff.timefmt import now_iso
 from swarm_python.herdr_ops import pane_run
@@ -359,6 +361,14 @@ def main():
     pid_file.write_text(f"{os.getpid()}\n", encoding="utf-8")
 
     log(log_file, daemon_dir, "started")
+    try:
+        audit_pricing.start_background_refresh(state_dir)
+    except Exception as exc:
+        log(log_file, daemon_dir, "audit-refresh-error", repr(exc))
+    try:
+        audit_store.drain_pending(state_dir)
+    except Exception as exc:
+        log(log_file, daemon_dir, "audit-drain-error", repr(exc))
     scheduler = build_scheduler(project_root, log_file, daemon_dir)
     # Plan delivery runs on the flow's own worker thread with short git/gh
     # timeouts, so it can never stall handoff delivery or the scheduler tick.

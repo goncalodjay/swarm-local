@@ -51,6 +51,7 @@ STOP_DAEMON = Path(__file__).resolve().parent / "stop_handoff_daemon.py"
 REQUIRED_SH_HELPERS = [
     "swarmforge.sh",
     "swarm_handoff.sh",
+    "swarm_audit.sh",
     "ready_for_next.sh",
     "done_with_current.sh",
     "stop_handoff_daemon.sh",
@@ -60,6 +61,7 @@ REQUIRED_SH_HELPERS = [
 REQUIRED_PY_HELPERS = [
     "swarm_cli.py",
     "swarm_handoff.py",
+    "swarm_audit.py",
     "ready_for_next.py",
     "done_with_current.py",
     "handoffd.py",

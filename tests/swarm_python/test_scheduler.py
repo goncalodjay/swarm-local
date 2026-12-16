@@ -916,12 +916,15 @@ class WindowsStopTest(unittest.TestCase):
         herdr = FakeHerdr()
         herdr.stop_works = False  # the agent ignores the stop
         clock = Clock()
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        worktree = Path(tmp.name)
         rows = [
             RoleRow(role="specifier", agent="claude", session="swarmforge-specifier",
-                    display_name="Specifier", worktree_name="master", worktree_path=Path("."),
+                    display_name="Specifier", worktree_name="master", worktree_path=worktree,
                     receive_mode="task", extra_args=None, workspace_id="w1", pane_id="w1:p1"),
             RoleRow(role="coder", agent="claude", session="swarmforge-coder", display_name="Coder",
-                    worktree_name="coder", worktree_path=Path("."), receive_mode="task",
+                    worktree_name="coder", worktree_path=worktree, receive_mode="task",
                     extra_args=None, workspace_id="w2", pane_id="w2:p1"),
         ]
         logs = []
