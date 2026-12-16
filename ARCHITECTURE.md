@@ -33,8 +33,9 @@ There is no top-level `src/`; the established layout is kept:
 - `launch.py` — builds shell launch commands, writes helper wrappers and exports role environment variables (`SWARMFORGE_ROLE`, `SWARMFORGE_STATE_DIR`, `SWARMFORGE_PROMPT_FILE`).
 - `scheduler.py`, `sessions.py`, `agent_state.py`, `herdr_ops.py`, `worktree_ops.py`, `git_ops.py`, `plan*.py`, `history.py`, `acceptance_sync.py` — scheduling, Git/worktree management, feature plan lifecycle and handoff history. `git_guard.py` keeps orchestration files out of published commits.
 - `audit/events.py` — validates and normalizes the turn event JSON contract; depends only on the standard library.
-- `audit/store.py` — opens SQLite (`<state>/audit/audit.db`), creates the schema, inserts turns/tools/subagents/blobs idempotently, spools failed writes under `pending/`, drains them and logs to `audit.log`. Imports `events`; imports `pricing` lazily inside insert paths.
-- `audit/pricing.py` — loads `pricing_defaults.json`, the snapshot and local overrides, estimates cost and refreshes the snapshot over HTTP. Imports `events` and `store` logging.
+- `audit/log.py` — owns the audit directory path (`<state>/audit/`) and the append-only `audit.log` writer; imports only `events`.
+- `audit/pricing.py` — loads `pricing_defaults.json`, the snapshot and local overrides, estimates cost and refreshes the snapshot over HTTP. Imports `events` and `log`.
+- `audit/store.py` — opens SQLite (`<state>/audit/audit.db`), creates the schema, inserts turns/tools/subagents/blobs idempotently, spools failed writes under `pending/`, drains them and logs failures. Imports `events`, `log` and `pricing`; nothing imports `store` except entry points and tests.
 - `tui/src/app.ts` — dashboard state machine; `io.ts` is the boundary for filesystem, herdr, notifications and process I/O; `render.ts` and `ui/dashboard.ts` render frames; `types.ts` defines shared shapes.
 - `acceptance/` — Node/Bun test harness that imports `tui/src/**`; never imported by production code.
 
@@ -62,3 +63,4 @@ External systems: local Git and GitHub CLI, herdr terminal sessions, configured 
 - A4: Pricing is layered defaults + cached models.dev snapshot + local field-by-field override; a failed refresh logs and preserves the previous snapshot.
 - A5: The audit write path is fail-open with a pending-file queue drained by later records, the drain command and daemon startup.
 - A6: The project keeps its established `template/`, `tui/src/` and top-level `tests/` layout instead of introducing a root `src/`.
+- A7: The audit package dependency direction is `events` ← `log` ← `pricing` ← `store` ← entry points; path and log helpers live in `log.py` so `store` and `pricing` never form an import cycle.

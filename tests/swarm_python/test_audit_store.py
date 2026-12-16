@@ -454,6 +454,7 @@ class IntegrationTests(unittest.TestCase):
         paths = [
             "swarm_python/audit/__init__.py",
             "swarm_python/audit/events.py",
+            "swarm_python/audit/log.py",
             "swarm_python/audit/store.py",
             "swarm_python/audit/pricing.py",
             "swarm_python/audit/pricing_defaults.json",

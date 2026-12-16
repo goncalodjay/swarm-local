@@ -7,7 +7,7 @@ import urllib.request
 from pathlib import Path
 
 from .events import now_utc_ms
-from .store import log_error
+from .log import audit_dir, log_error
 
 DEFAULTS_FILE = Path(__file__).with_name("pricing_defaults.json")
 MODELS_DEV_URL = "https://models.dev/api.json"
@@ -44,10 +44,6 @@ def _read_json(path):
         return None
 
 
-def _audit_dir(state_dir):
-    return Path(state_dir) / "audit"
-
-
 def load_rates(state_dir):
     rates = {}
     defaults = _read_json(DEFAULTS_FILE)
@@ -57,14 +53,14 @@ def load_rates(state_dir):
                 cleaned = _clean_rates(entry)
                 if cleaned:
                     rates[model] = cleaned
-    snapshot = _read_json(_audit_dir(state_dir) / "pricing.json")
+    snapshot = _read_json(audit_dir(state_dir) / "pricing.json")
     if isinstance(snapshot, dict) and isinstance(snapshot.get("models"), dict):
         for model, entry in snapshot["models"].items():
             if isinstance(model, str) and model:
                 cleaned = _clean_rates(entry)
                 if cleaned:
                     rates[model] = cleaned
-    override = _read_json(_audit_dir(state_dir) / "pricing.override.json")
+    override = _read_json(audit_dir(state_dir) / "pricing.override.json")
     if isinstance(override, dict) and isinstance(override.get("models"), dict):
         for model, entry in override["models"].items():
             if isinstance(model, str) and model:
@@ -180,7 +176,7 @@ def refresh_pricing(state_dir, url=None, timeout=5):
             "fetched_at": now_utc_ms(),
             "models": models,
         }
-        _atomic_write_json(_audit_dir(state_dir) / "pricing.json", snapshot)
+        _atomic_write_json(audit_dir(state_dir) / "pricing.json", snapshot)
         return True
     except Exception as exc:
         log_error(state_dir, f"pricing refresh failed: {exc}")

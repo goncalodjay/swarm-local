@@ -4,9 +4,9 @@ import os
 import secrets
 import sqlite3
 from datetime import datetime, timezone
-from pathlib import Path
 
-from . import events
+from . import events, pricing
+from .log import audit_dir, log_error
 
 SCHEMA_STATEMENTS = (
     """
@@ -83,20 +83,6 @@ SCHEMA_STATEMENTS = (
 )
 
 
-def audit_dir(state_dir):
-    return Path(state_dir) / "audit"
-
-
-def log_error(state_dir, message):
-    try:
-        directory = audit_dir(state_dir)
-        directory.mkdir(parents=True, exist_ok=True)
-        with (directory / "audit.log").open("a", encoding="utf-8") as handle:
-            handle.write(f"{events.now_utc_ms()} {message}\n")
-    except OSError:
-        pass
-
-
 def _connect(state_dir):
     directory = audit_dir(state_dir)
     directory.mkdir(parents=True, exist_ok=True)
@@ -137,8 +123,6 @@ def _unique_id(conn, digest, dedupe_key):
 
 
 def _insert_normalized(conn, state_dir, event):
-    from . import pricing
-
     dedupe_key = f"{event['agent']}:{event['session_id']}:{event['turn_id']}"
     existing = conn.execute("SELECT id FROM turns WHERE dedupe_key = ?", (dedupe_key,)).fetchone()
     if existing is not None:
