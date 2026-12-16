@@ -6,7 +6,7 @@
 - If a required verification tool is not available locally, report its name and purpose and ask the user how to proceed.
 
 ## Language Defaults
-- Configured project languages: Typescript.
+- Configured project languages: {{LANGUAGES}}.
 - For Clojure projects, prefer Babashka where possible.
 - For Clojure projects, prefer Speclj for unit and behavior tests.
 - For Clojure or Babashka projects using Speclj, use a locally supplied structure checker to validate test syntax. If a Speclj spec file changed, run the structure check before executing the relevant test command.

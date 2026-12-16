@@ -1,6 +1,4 @@
 .DS_Store
-.swarmforge/
-.worktrees/
 build/
 __pycache__/
 *.pyc
