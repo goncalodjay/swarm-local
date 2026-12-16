@@ -31,7 +31,7 @@ def _extra_args_prefix(row: RoleRow) -> str:
     return f"{row.extra_args} " if row.extra_args else ""
 
 
-HELPER_NAMES = ("ready_for_next", "done_with_current", "swarm_handoff")
+HELPER_NAMES = ("ready_for_next", "done_with_current", "swarm_handoff", "swarm_audit")
 
 
 def to_msys_path(path) -> str:
@@ -285,6 +285,8 @@ def build_launch_command(ctx, index: int, row: RoleRow, session: SessionPlan | N
     base = (
         f"export SWARMFORGE_ROLE={shell_quote(role)} && "
         f"export ENGRAM_PROJECT={shell_quote(ctx.working_dir.name)} && "
+        f"export SWARMFORGE_STATE_DIR={shell_quote(str(ctx.state_dir))} && "
+        f"export SWARMFORGE_PROMPT_FILE={shell_quote(str(prompt_file))} && "
         + "".join(f"export {k}={shell_quote(v)} && " for k, v in UTF8_ENV.items())
         + f"export PATH={helper_path}"
         "$PATH:"
