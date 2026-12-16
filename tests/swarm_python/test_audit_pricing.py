@@ -213,8 +213,10 @@ class RefreshPricingTests(unittest.TestCase):
                         return_value=FakeResponse(self.models_dev_payload())) as urlopen:
             ok = pricing.refresh_pricing(self.state, url="https://example.test/api.json", timeout=5)
         self.assertTrue(ok)
-        called_url = urlopen.call_args.args[0]
-        self.assertEqual(called_url, "https://example.test/api.json")
+        request = urlopen.call_args.args[0]
+        self.assertEqual(request.full_url, "https://example.test/api.json")
+        self.assertEqual(request.get_header("User-agent"), pricing.USER_AGENT)
+        self.assertNotIn("Python-urllib", request.get_header("User-agent"))
         self.assertEqual(urlopen.call_args.kwargs.get("timeout"), 5)
         snapshot = json.loads((self.audit / "pricing.json").read_text(encoding="utf-8"))
         self.assertEqual(snapshot["schema_version"], 1)
@@ -257,7 +259,7 @@ class RefreshPricingTests(unittest.TestCase):
                            return_value=FakeResponse(self.models_dev_payload())) as urlopen:
             ok = pricing.refresh_pricing(self.state)
         self.assertTrue(ok)
-        self.assertEqual(urlopen.call_args.args[0], "https://env.test/api.json")
+        self.assertEqual(urlopen.call_args.args[0].full_url, "https://env.test/api.json")
 
     def test_failed_refresh_keeps_previous_snapshot_and_logs(self):
         previous = self.existing_snapshot()

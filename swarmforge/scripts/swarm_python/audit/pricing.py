@@ -11,6 +11,7 @@ from .log import audit_dir, log_error
 
 DEFAULTS_FILE = Path(__file__).with_name("pricing_defaults.json")
 MODELS_DEV_URL = "https://models.dev/api.json"
+USER_AGENT = "swarmforge-audit/1.0"
 RATE_FIELDS = ("input", "output", "cache_read", "cache_write")
 
 
@@ -164,7 +165,11 @@ def _atomic_write_json(path, data):
 def refresh_pricing(state_dir, url=None, timeout=5):
     target_url = url or os.environ.get("SWARMFORGE_PRICING_URL") or MODELS_DEV_URL
     try:
-        with urllib.request.urlopen(target_url, timeout=timeout) as response:
+        request = urllib.request.Request(
+            target_url,
+            headers={"User-Agent": USER_AGENT, "Accept": "application/json"},
+        )
+        with urllib.request.urlopen(request, timeout=timeout) as response:
             status = getattr(response, "status", None)
             if status is not None and status >= 400:
                 raise ValueError(f"pricing endpoint returned HTTP {status}")
