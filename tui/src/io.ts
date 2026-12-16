@@ -6,6 +6,7 @@ import { parseRoles } from "./roles.ts";
 import { readHandoffSnapshot } from "./handoffs.ts";
 import { appendLogEntry, logPathForRoot } from "./log.ts";
 import { child } from "./logger.ts";
+import { attachViaPty, ptyAttachSupported } from "./attach-pty.ts";
 import { queryHerdrAgents as queryHerdrAgentsImpl } from "./herdr.ts";
 import type { TuiIO } from "./app.ts";
 import type { AttachResult, AttachTarget, HerdrAgent, HandoffSnapshot, Lifecycle, Role, TerminalSize } from "./types.ts";
@@ -241,6 +242,24 @@ export class FileSystemTuiIO implements TuiIO {
         }
       }
 
+      if (plan.mode === "terminal" && ptyAttachSupported()) {
+        // Run the attach client on a PTY we own so `ctrl+k q` can leave the
+        // agent view even inside herdr, where the outer herdr eats ctrl+b.
+        attachViaPty(plan.args).then(
+          (code) => {
+            log.info({ event: "herdr_attach_exit", code, mode: plan.mode, pty: true }, "herdr attach exited");
+            reclaimTty();
+            resolve({ code, reason: "" });
+          },
+          (err) => {
+            log.error({ event: "attach_pty_failed", workspaceId, herdrSession, err }, "pty attach failed");
+            reclaimTty();
+            resolve({ code: -1, reason: errMessage(err) });
+          },
+        );
+        return;
+      }
+
       let proc: ChildProcess;
       try {
         proc = spawn("herdr", plan.args, { stdio: "inherit" });
@@ -443,7 +462,8 @@ function probeHerdrClient(herdrSession: string): string {
  * How to open one role's terminal.
  *
  * - `terminal`: `herdr terminal attach` streams only that role's terminal,
- *   full screen, with input. `ctrl+b q` detaches back to the TUI.
+ *   full screen, with input. `ctrl+k q` detaches back to the TUI (translated
+ *   to herdr's own `ctrl+b q`, see detach-key.ts).
  *   `--takeover` makes this client own input even if a stale one exists.
  * - `workspace`: the full herdr client focused on the role's workspace. Used
  *   on native Windows, where herdr has no direct terminal attach, and when
@@ -474,7 +494,7 @@ export function planAttach(
 
 /** Key sequence that leaves an attached terminal, shown in the footer. */
 export function detachHint(platform: NodeJS.Platform = process.platform): string {
-  return platform === "win32" ? "" : "Ctrl+b q back";
+  return platform === "win32" ? "" : "Ctrl+k q back";
 }
 
 /** The herdr terminal id behind a pane, or null when herdr cannot say. */

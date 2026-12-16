@@ -83,7 +83,7 @@ describe("parseTerminalId", () => {
   });
 });
 
-test("detachHint names ctrl+b q except on Windows", () => {
-  assert.equal(detachHint("darwin"), "Ctrl+b q back");
+test("detachHint names ctrl+k q except on Windows", () => {
+  assert.equal(detachHint("darwin"), "Ctrl+k q back");
   assert.equal(detachHint("win32"), "");
 });
