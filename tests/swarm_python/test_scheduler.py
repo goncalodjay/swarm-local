@@ -391,6 +391,19 @@ class SchedulerTest(unittest.TestCase):
         self.assertEqual(len(coder_launches), sched.MAX_FAST_EXITS)
         self.assertEqual(self.state["coder"]["status"], "failed")
 
+    def test_agent_exit_logs_the_panes_last_lines(self):
+        self.herdr.read = lambda pane_id: "boot\n\nerror: Unrecognized flag --x\n"
+        self.state["specifier"]["status"] = "parked"
+        self.state["coder"].update(task="login", session_id="")
+        write_handoff(self.row("coder").worktree_path, "new", "a.handoff", task="login")
+        self.s.tick(self.state)
+        self.clock.now += sched.START_GRACE_S + 1
+        self.herdr.agent_up[self.row("coder").pane_id] = False
+        self.s.tick(self.state)
+        shown = [l for l in self.logs if l[0] == "agent-exit-screen"]
+        self.assertTrue(shown)
+        self.assertIn("error: Unrecognized flag --x", shown[0][2])
+
     def start_coder(self):
         self.state["specifier"]["status"] = "parked"
         self.state["coder"]["status"] = "wanted"
@@ -826,6 +839,23 @@ class SchedulerTest(unittest.TestCase):
         self.s.tick(self.state)
         self.assertEqual(self.launches[-1][1], SessionPlan("sess_real", resume=True))
 
+    def test_opencode_session_is_recorded_after_a_fresh_launch_and_resumed_for_the_same_task(self):
+        for row in self.rows:
+            row.agent = "opencode"
+        self.s = sched.Scheduler(self.rows, self.herdr, self._launch, lambda *parts: self.logs.append(parts),
+                                 self.clock, sleep=lambda seconds: None,
+                                 opencode_lookup=lambda cwd, since: ("ses_real", ""))
+        write_handoff(self.row("coder").worktree_path, "new", "a.handoff", task="login")
+        self.state["specifier"]["status"] = "parked"
+        self.s.tick(self.state)
+        self.assertFalse(self.launches[-1][1].resume)
+        self.clock.now += sched.KIRO_LOOKUP_EVERY_S + 1
+        self.s.tick(self.state)
+        self.assertEqual(self.state["coder"]["session_id"], "ses_real")
+        self.state["coder"]["status"] = "parked"
+        self.s.tick(self.state)
+        self.assertEqual(self.launches[-1][1], SessionPlan("ses_real", resume=True))
+
     def test_kiro_new_task_starts_fresh_and_never_reuses_the_old_id(self):
         self.kiro_scheduler(lambda cwd, since: (None, "unused"))
         self.state["coder"].update(task="login", session_id="sess_old")
@@ -1093,7 +1123,7 @@ class LaunchCommandTest(unittest.TestCase):
         with mock.patch("swarm_python.launch.shutil.which", return_value="/usr/bin/opencode"):
             cmd = build_launch_command(self.ctx, 1, row, SessionPlan("u-1", resume=False))
         self.assertIn(
-            "OPENCODE_CONFIG_CONTENT='{\"model\":\"opencode-go/minimax-m3\",\"default_agent\":\"build\"}' "
+            "OPENCODE_CONFIG_CONTENT='{\"model\":\"opencode-go/minimax-m3\",\"default_agent\":\"build\",\"permission\":\"allow\"}' "
             "/usr/bin/opencode --auto --prompt", cmd)
         self.assertNotIn("--model", cmd)
         self.assertNotIn("--agent", cmd)
@@ -1104,13 +1134,49 @@ class LaunchCommandTest(unittest.TestCase):
                       extra_args="-m=openai/gpt-5 --auto", workspace_id="w2", pane_id="w2:p1")
         with mock.patch("swarm_python.launch.shutil.which", return_value="/usr/bin/opencode"):
             cmd = build_launch_command(self.ctx, 1, row, SessionPlan("u-1", resume=False))
-        self.assertIn('OPENCODE_CONFIG_CONTENT=\'{"model":"openai/gpt-5"}\'', cmd)
+        self.assertIn('OPENCODE_CONFIG_CONTENT=\'{"model":"openai/gpt-5","permission":"allow"}\'', cmd)
         bare = RoleRow(role="coder", agent="opencode", session="swarmforge-coder", display_name="Coder",
                        worktree_name="master", worktree_path=self.root, receive_mode="task",
                        extra_args="", workspace_id="w2", pane_id="w2:p1")
         with mock.patch("swarm_python.launch.shutil.which", return_value="/usr/bin/opencode"):
             cmd = build_launch_command(self.ctx, 1, bare, SessionPlan("u-1", resume=False))
         self.assertNotIn("OPENCODE_CONFIG_CONTENT", cmd)
+
+    def test_opencode_without_auto_keeps_asking_for_permissions(self):
+        row = RoleRow(role="coder", agent="opencode", session="swarmforge-coder", display_name="Coder",
+                      worktree_name="master", worktree_path=self.root, receive_mode="task",
+                      extra_args="--model openai/gpt-5", workspace_id="w2", pane_id="w2:p1")
+        with mock.patch("swarm_python.launch.shutil.which", return_value="/usr/bin/opencode"):
+            cmd = build_launch_command(self.ctx, 1, row, SessionPlan("", resume=False))
+        self.assertNotIn("permission", cmd)
+
+    def test_opencode_resume_continues_the_recorded_session_with_only_the_wakeup(self):
+        row = RoleRow(role="coder", agent="opencode", session="swarmforge-coder", display_name="Coder",
+                      worktree_name="master", worktree_path=self.root, receive_mode="task",
+                      extra_args="--model openai/gpt-5 --auto", workspace_id="w2", pane_id="w2:p1")
+        with mock.patch("swarm_python.launch.shutil.which", return_value="/usr/bin/opencode"):
+            cmd = build_launch_command(self.ctx, 1, row, SessionPlan("ses_abc", resume=True))
+            fresh = build_launch_command(self.ctx, 1, row, SessionPlan("", resume=False))
+        self.assertIn("/usr/bin/opencode --session ses_abc --auto --prompt 'You have new handoff mail.", cmd)
+        self.assertIn('"permission":"allow"', cmd)
+        self.assertNotIn("--session", fresh)
+
+    def test_find_opencode_session_picks_the_newest_session_of_this_worktree_after_launch(self):
+        import json as _json
+        from swarm_python import sessions
+        wt = str(self.root)
+        listing = _json.dumps([
+            {"id": "ses_other", "created": 2_000_000, "directory": "/elsewhere"},
+            {"id": "ses_old", "created": 500_000, "directory": wt},
+            {"id": "ses_a", "created": 1_500_000, "directory": wt},
+            {"id": "ses_b", "created": 1_900_000, "directory": wt},
+        ])
+        done = mock.Mock(stdout=listing)
+        with mock.patch("swarm_python.sessions.subprocess.run", return_value=done):
+            self.assertEqual(sessions.find_opencode_session(self.root, 1000.0, "opencode"), ("ses_b", ""))
+            found, reason = sessions.find_opencode_session(self.root, 5000.0, "opencode")
+        self.assertIsNone(found)
+        self.assertTrue(reason)
 
     def test_cmd_shim_detection_ignores_native_executables(self):
         for native in ("C:\\bin\\codex.EXE", "/usr/local/bin/opencode"):
