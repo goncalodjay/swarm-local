@@ -210,12 +210,15 @@ export class FileSystemTuiIO implements TuiIO {
 
   attach(target: AttachTarget, herdrSession: string): Promise<AttachResult> {
     const { workspaceId } = target;
-    const nestedBlock = nestedHerdrBlocked(herdrSession);
+    const plan = planAttach(process.platform, herdrSession, target, resolveTerminalId);
+    // Only the full client (workspace mode) is a nested herdr that herdr
+    // refuses inside a herdr pane. `herdr terminal attach` streams a single
+    // terminal and works fine from inside herdr, so do not block it.
+    const nestedBlock = plan.mode === "workspace" ? nestedHerdrBlocked(herdrSession) : null;
     if (nestedBlock !== null) {
       log.warn({ event: "attach_nested_blocked", workspaceId, herdrSession }, nestedBlock);
       return Promise.resolve({ code: 1, reason: nestedBlock });
     }
-    const plan = planAttach(process.platform, herdrSession, target, resolveTerminalId);
     log.info({ event: "attach_plan", ...target, herdrSession, mode: plan.mode, args: plan.args.join(" ") }, "attach plan");
     return new Promise((resolve) => {
       releaseTty();
