@@ -37,3 +37,24 @@ test("bytes of multi-byte UTF-8 characters are never mistaken for the prefix", (
   const bytes = Buffer.from("ñá€q", "utf8").toString("latin1");
   assert.equal(new DetachKeyFilter().feed(bytes), bytes);
 });
+
+test("kitty-protocol ctrl+k q is recognised", () => {
+  assert.equal(new DetachKeyFilter().feed("\x1b[107;5uq"), HERDR_DETACH_SEQUENCE);
+  assert.equal(new DetachKeyFilter().feed("\x1b[107;5u\x1b[113u"), HERDR_DETACH_SEQUENCE);
+  assert.equal(new DetachKeyFilter().feed("\x1b[107;5:1u\x1b[113;1:1u"), HERDR_DETACH_SEQUENCE);
+});
+
+test("kitty ctrl+k with lock modifiers still counts", () => {
+  // 69 = 1 + ctrl(4) + caps_lock(64)
+  assert.equal(new DetachKeyFilter().feed("\x1b[107;69uq"), HERDR_DETACH_SEQUENCE);
+});
+
+test("kitty release events are swallowed", () => {
+  assert.equal(new DetachKeyFilter().feed("\x1b[107;5:3u"), "");
+  assert.equal(new DetachKeyFilter().feed("\x1b[107;5u\x1b[107;5:3uq"), HERDR_DETACH_SEQUENCE);
+});
+
+test("other kitty keys pass through", () => {
+  assert.equal(new DetachKeyFilter().feed("\x1b[97u"), "\x1b[97u");
+  assert.equal(new DetachKeyFilter().feed("\x1b[113;5u"), "\x1b[113;5u");
+});

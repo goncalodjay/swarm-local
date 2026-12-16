@@ -38,8 +38,15 @@ export function attachViaPty(args: string[]): Promise<number | null> {
       return;
     }
 
+    let bytesIn = 0;
     const onData = (buf: Buffer): void => {
-      const forward = filter.feed(buf.toString("latin1"));
+      const text = buf.toString("latin1");
+      bytesIn += buf.length;
+      // Never log what is typed into the agent; only the shortcut's own keys.
+      if (text.includes("\x0b") || /\x1b\[107[;:]/.test(text)) {
+        log.info({ event: "pty_detach_prefix_seen", hex: buf.toString("hex") }, "detach prefix key received");
+      }
+      const forward = filter.feed(text);
       if (forward !== "") proc.terminal?.write(Buffer.from(forward, "latin1"));
     };
     const onResize = (): void => {
@@ -55,8 +62,10 @@ export function attachViaPty(args: string[]): Promise<number | null> {
     process.stdin.on("data", onData);
     process.stdout.on("resize", onResize);
 
+    log.info({ event: "pty_attach_start", cols, rows, wasRaw }, "attach on pty");
     proc.exited.then(
       (code: number | null) => {
+        log.info({ event: "pty_attach_end", code, bytesIn }, "attach on pty ended");
         process.stdin.off("data", onData);
         process.stdout.off("resize", onResize);
         try {
