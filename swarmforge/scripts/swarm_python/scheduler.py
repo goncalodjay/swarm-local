@@ -45,7 +45,8 @@ from .env import env_long
 from .handoff.format import header_field
 from .handoff.inbox import batch_dirs, handoff_files
 from .handoff.validate import REPLY_REQUIRED_ROLES
-from .sessions import backend_fingerprint, find_kiro_session, plan_session
+from .sessions import (SELF_NAMED_AGENTS, backend_fingerprint, find_kiro_session,
+                       find_opencode_session, plan_session)
 
 PARK_GRACE_S = env_long("SWARMFORGE_PARK_GRACE_MS", 15000) / 1000
 # The specifier talks to the human, so it is not parked the moment it goes
@@ -79,6 +80,9 @@ BOOT_MARGIN_S = 10
 # times (each lookup is a bounded subprocess call on the scheduler thread).
 KIRO_LOOKUP_EVERY_S = 10
 KIRO_LOOKUP_MAX = 6
+# Lines (and characters) of the pane kept in the log when an agent exits.
+EXIT_SCREEN_LINES = 12
+EXIT_SCREEN_CHARS = 1500
 WAKE_DOUBLE_SUBMIT_S = 60
 FG_UNKNOWN_LAUNCH_S = 30
 RECENT_LAUNCH_S = 120
@@ -161,7 +165,7 @@ def next_task(worktree: Path, fallback: str) -> str:
 
 class Scheduler:
     def __init__(self, rows, herdr, launcher, log, clock=time.time, sleep=time.sleep,
-                 kiro_lookup=find_kiro_session, wake_dir=None, last_dir=None, attached_file=None):
+                 kiro_lookup=find_kiro_session, opencode_lookup=find_opencode_session, wake_dir=None, last_dir=None, attached_file=None):
         """rows: RoleRow list in config order (index 0 is the specifier).
         herdr: object with pane_statuses() -> {pane_id: status},
                foreground(pane_id) -> (pgid, shell_pid),
@@ -175,6 +179,7 @@ class Scheduler:
         self.clock = clock
         self.sleep = sleep
         self.kiro_lookup = kiro_lookup  # (cwd, since_epoch) -> (session_id | None, reason)
+        self.opencode_lookup = opencode_lookup
         # `<wake_dir>/<role>` is a request (from the TUI) to launch a parked role.
         self.wake_dir = Path(wake_dir) if wake_dir else None
         # `<last_dir>/<role>.txt`: the role's screen when it last finished a
@@ -298,13 +303,15 @@ class Scheduler:
             if pending and since_launch < FAST_EXIT_S:
                 st["fast_exits"] += 1
                 st["session_id"] = ""  # the resume failed: start fresh next
-            self.log("agent-exited", row.role, f"pending={pending}")
+            self.log("agent-exited", row.role, f"pending={pending}", f"after={since_launch:.0f}s",
+                     f"fast_exits={st['fast_exits']}")
+            self._log_exit_screen(row)
             self._mark_parked(st)
             return False
 
         if since_launch >= FAST_EXIT_S:
             st["fast_exits"] = 0
-        self._record_kiro_session(row, st, now)
+        self._record_agent_session(row, st, now)
         idle = statuses.get(row.pane_id) in IDLE_STATUSES
         if self._human_in(row.role, now):
             # The human is in this terminal: "idle" only means the agent waits
@@ -346,6 +353,22 @@ class Scheduler:
             st["idle_since"] = now  # look again after another grace period
         return True
 
+    def _log_exit_screen(self, row) -> None:
+        """Keep the pane's last lines in the daemon log when an agent ends:
+        an agent that dies right after launch usually prints why (a bad flag,
+        a missing session, a crash) and the pane is the only place it shows.
+        Best effort: never lets a read failure disturb the tick."""
+        reader = getattr(self.herdr, "read", None)
+        if reader is None:
+            return
+        try:
+            lines = [ln.strip() for ln in str(reader(row.pane_id)).splitlines() if ln.strip()]
+        except Exception as e:  # noqa: BLE001
+            self.log("agent-exit-screen-error", row.role, repr(e))
+            return
+        tail = " | ".join(lines[-EXIT_SCREEN_LINES:])[:EXIT_SCREEN_CHARS]
+        self.log("agent-exit-screen", row.role, tail or "(pane empty)")
+
     def _save_last_screen(self, row) -> None:
         """Best effort: a failure only loses the 'last answer' view."""
         reader = getattr(self.herdr, "read", None)
@@ -362,11 +385,11 @@ class Scheduler:
         except Exception as e:  # noqa: BLE001
             self._log_limited(("last-screen", row.role), repr(e), "last-screen-error", row.role, repr(e))
 
-    def _record_kiro_session(self, row, st, now) -> None:
-        """kiro-cli picks its own session id. Find the one a fresh launch
-        created (by worktree and launch time) and keep it in the role state:
-        that stored id is the only one a later launch will resume."""
-        if (row.agent != "kiro-cli" or st["session_id"] or st["launched_at"] is None
+    def _record_agent_session(self, row, st, now) -> None:
+        """kiro-cli and opencode pick their own session id. Find the one a
+        fresh launch created (by worktree and launch time) and keep it in the
+        role state: that stored id is the only one a later launch will resume."""
+        if (row.agent not in SELF_NAMED_AGENTS or st["session_id"] or st["launched_at"] is None
                 or st["kiro_lookups"] >= KIRO_LOOKUP_MAX):
             return
         reference = st["kiro_lookup_at"] if st["kiro_lookup_at"] is not None else st["launched_at"]
@@ -374,14 +397,16 @@ class Scheduler:
             return
         st["kiro_lookup_at"] = now
         st["kiro_lookups"] += 1
-        found, reason = self.kiro_lookup(row.worktree_path, st["launched_at"])
+        label = "kiro" if row.agent == "kiro-cli" else row.agent
+        lookup = self.kiro_lookup if row.agent == "kiro-cli" else self.opencode_lookup
+        found, reason = lookup(row.worktree_path, st["launched_at"])
         if found:
             st["session_id"] = found
-            self.log("kiro-session-recorded", row.role, found)
+            self.log(f"{label}-session-recorded", row.role, found)
             return
-        self.log("kiro-session-lookup", row.role, f"attempt={st['kiro_lookups']}", reason)
+        self.log(f"{label}-session-lookup", row.role, f"attempt={st['kiro_lookups']}", reason)
         if st["kiro_lookups"] >= KIRO_LOOKUP_MAX:
-            self.log("kiro-session-unrecorded", row.role,
+            self.log(f"{label}-session-unrecorded", row.role,
                      "gave up; the next launch for this feature starts fresh")
 
     @staticmethod
@@ -471,8 +496,8 @@ class Scheduler:
         task = next_task(row.worktree_path, st["task"])
         backend = backend_fingerprint(row.agent, row.extra_args)
         plan = plan_session(row.agent, row.role, task, st, backend)
-        if row.agent == "kiro-cli" and plan and not plan.resume and st["task"] == task and task:
-            self.log("kiro-resume-fallback", row.role, f"task={task}",
+        if row.agent in SELF_NAMED_AGENTS and plan and not plan.resume and st["task"] == task and task:
+            self.log("kiro-resume-fallback" if row.agent == "kiro-cli" else f"{row.agent}-resume-fallback", row.role, f"task={task}",
                      "no recorded session id for this feature; starting fresh")
         self.log(
             "launching", row.role, f"task={task or '-'}",

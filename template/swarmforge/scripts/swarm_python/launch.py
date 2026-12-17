@@ -117,7 +117,7 @@ def _opencode_args(row: RoleRow) -> tuple[str, str]:
     if not row.extra_args:
         return "", ""
     tokens = shlex.split(row.extra_args)
-    config: dict[str, str] = {}
+    config: dict[str, str] = {}  # values are plain strings: model, agent, permission
     rest: list[str] = []
     i = 0
     while i < len(tokens):
@@ -132,6 +132,10 @@ def _opencode_args(row: RoleRow) -> tuple[str, str]:
         else:
             rest.append(tok)
         i += 1
+    if "--auto" in rest:
+        # --auto alone leaves some prompts (external dirs, edits); the inline
+        # config makes "allow" the rule for every tool, resumed or not.
+        config["permission"] = "allow"
     env = (
         f"OPENCODE_CONFIG_CONTENT={shell_quote(json.dumps(config, separators=(',', ':')))} "
         if config else ""
@@ -261,7 +265,7 @@ def build_launch_command(ctx, index: int, row: RoleRow, session: SessionPlan | N
         inline_prompt = f'"$(<{shell_quote(str(prompt_file))})"'
 
     resuming = session is not None and session.resume
-    if agent == "kiro-cli" and not (session is not None and session.session_id):
+    if agent in ("kiro-cli", "opencode") and not (session is not None and session.session_id):
         resuming = False  # nothing recorded to continue: start fresh with the full prompt
 
     on_windows = os.name == "nt"
@@ -344,9 +348,12 @@ def build_launch_command(ctx, index: int, row: RoleRow, session: SessionPlan | N
         )
     elif agent == "opencode":
         config_env, flags = _opencode_args(row)
+        # A resume continues the session recorded for this feature: it already
+        # holds the constitution and role prompt, so only the wake-up is sent.
+        session_args = f"--session {shell_quote(session.session_id)} " if resuming else ""
         agent_cmd = (
-            f"{config_env}{agent_bin} {flags}"
-            f'--prompt {inline_prompt}'
+            f"{config_env}{agent_bin} {session_args}{flags}"
+            f'--prompt {first_message}'
         )
     elif agent == "hermes":
         # Hermes freezes a session's route (model, provider, reasoning) when the

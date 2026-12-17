@@ -17,6 +17,11 @@ nothing has to be scraped from their output afterwards:
            only that stored id is ever resumed, with `chat --resume-id`,
            re-applying the configured extra args (kiro does not persist model
            or trust in the session). With no stored id the launch is fresh.
+  opencode owns the session identity as well: the scheduler records the id
+           opencode created for a fresh launch (find_opencode_session, by
+           worktree and launch time) and a later launch for the same feature
+           continues it with `--session <id>`, so the constitution and role
+           prompt are not read (and paid for) again.
 
 Every other backend is launched fresh each time, as before.
 """
@@ -29,7 +34,9 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-RESUMABLE_AGENTS = {"claude", "pi", "hermes", "kiro-cli"}
+RESUMABLE_AGENTS = {"claude", "pi", "hermes", "kiro-cli", "opencode"}
+# Backends that name their own session: the id is looked up after a fresh launch.
+SELF_NAMED_AGENTS = {"kiro-cli", "opencode"}
 
 RESUME_PROMPT = (
     "You have new handoff mail. Run ready_for_next and follow its output."
@@ -47,8 +54,8 @@ def supports_resume(agent: str) -> bool:
 
 
 def new_session_id(agent: str, role: str, task: str) -> str:
-    if agent == "kiro-cli":
-        return ""  # kiro names its own session; the scheduler records it later
+    if agent in SELF_NAMED_AGENTS:
+        return ""  # the agent names its own session; the scheduler records it later
     if agent == "hermes":
         # Hermes picks the session itself (the worktree's latest), so this id
         # is only a marker in the swarm state: it tells a fresh launch from a
@@ -77,8 +84,8 @@ def plan_session(agent: str, role: str, task: str, role_state: dict,
     recorded = role_state.get("backend") or ""
     if backend is not None and recorded and recorded != backend:
         return SessionPlan(new_session_id(agent, role, task), resume=False)
-    # For kiro-cli session_id is only ever a real, recorded kiro id (or ""),
-    # so the same check below never resumes anything it did not create.
+    # For kiro-cli and opencode session_id is only ever a real, recorded id
+    # (or ""), so the check below never resumes anything it did not create.
     if role_state.get("session_id") and role_state.get("task") == task:
         return SessionPlan(role_state["session_id"], resume=True)
     return SessionPlan(new_session_id(agent, role, task), resume=False)
@@ -127,4 +134,46 @@ def find_kiro_session(cwd: Path, since_epoch: float, binary: str | None = None) 
                 candidates.append((stamp, s["sessionId"]))
     if not candidates:
         return None, "no session saved at or after the launch time"
+    return max(candidates)[1], ""
+
+
+OPENCODE_LIST_TIMEOUT_S = 8
+OPENCODE_LIST_COUNT = 30
+
+
+def find_opencode_session(cwd: Path, since_epoch: float, binary: str | None = None) -> tuple[str | None, str]:
+    """The opencode session a fresh launch created in `cwd`: the newest one
+    whose directory is `cwd` and that was created at or after `since_epoch`
+    (the launch time). Returns (session_id, "") or (None, reason). A session
+    from before the launch belongs to an earlier run and is never returned."""
+    binary = binary or shutil.which("opencode") or "opencode"
+    try:
+        out = subprocess.run(
+            [binary, "session", "list", "--format", "json", "-n", str(OPENCODE_LIST_COUNT)],
+            cwd=str(cwd), capture_output=True, text=True, encoding="utf-8",
+            errors="replace", timeout=OPENCODE_LIST_TIMEOUT_S, check=True,
+        ).stdout
+        sessions = json.loads(out)
+    except (OSError, subprocess.SubprocessError, ValueError) as e:
+        return None, f"lookup failed: {type(e).__name__}: {e}"
+    try:
+        want = Path(cwd).resolve()
+    except OSError:
+        want = Path(cwd)
+    floor_ms = (since_epoch - KIRO_CLOCK_SKEW_S) * 1000
+    candidates = []
+    for s in sessions if isinstance(sessions, list) else []:
+        if not isinstance(s, dict) or not s.get("id") or not s.get("directory"):
+            continue
+        created = s.get("created")
+        if not isinstance(created, (int, float)) or created < floor_ms:
+            continue
+        try:
+            same = Path(s["directory"]).resolve() == want
+        except OSError:
+            same = False
+        if same:
+            candidates.append((created, s["id"]))
+    if not candidates:
+        return None, "no session created in this worktree at or after the launch time"
     return max(candidates)[1], ""
