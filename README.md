@@ -157,18 +157,18 @@ curl -fsSL https://raw.githubusercontent.com/goncalodjay/swarm-local/master/inst
 
 ```sh
 cd /ruta/a/tu/proyecto        # idealmente un repo git
-swarm-kura init               # wizard: lenguajes, auto-aprobación y, por rol, agente/modelo/thinking
+swarm-kura init               # wizard: lenguajes, equipo (4 o 2 agentes), auto-aprobación y, por rol, agente/modelo/thinking
 swarm-kura run                # levanta el swarm y abre la TUI (equivale a ./swarm)
 ```
 
 `swarm-kura init` copia `swarm`, `swarm.cmd` y `swarmforge/` al proyecto. Además:
 
 - sustituye los lenguajes en la constitución;
-- genera `swarmforge/swarmforge.conf` con una fila por rol (`specifier`, `coder`, `reviewer`, `architect`);
+- genera `swarmforge/swarmforge.conf` con una fila por rol: `specifier`, `coder`, `reviewer` y `architect`, o solo `specifier` y `reviewer` si elegís el [equipo de 2 agentes](#equipo-de-2-agentes);
 - instala el toolchain Gherkin de tu plataforma en `.swarmforge/toolchain`;
 - protege el repo para que nada del swarm se publique (ver [Nada del swarm en los commits](#nada-del-swarm-en-los-commits)).
 
-No pisa una instalación existente: para eso están `update` y `change`. Los lenguajes se pueden pasar de antemano con `swarm-kura init -l "TypeScript, SQL"`.
+No pisa una instalación existente: para eso están `update` y `change`. Los lenguajes y el equipo se pueden pasar de antemano con `swarm-kura init -l "TypeScript, SQL" --team 2`.
 
 Mientras el `specifier` arranca, la TUI muestra "Starting swarm". Corre un agente a la vez: los demás roles se lanzan cuando les llega trabajo y se estacionan (`parked`) al quedar libres. Al volver a correr el swarm, cada rol retoma la sesión de su feature en curso (`.swarmforge/agents.json`).
 
@@ -235,6 +235,7 @@ Resumen; el detalle está en [Plan de features](#plan-de-features-1).
 | `swarm-kura plan status` | Estado de cada feature, su PR y cuál sigue. |
 | `swarm-kura plan show` · `validate` | Muestra · valida el plan. |
 | `swarm-kura plan approve` | Aprueba el plan. Solo una persona puede hacerlo: el comando se niega a correr dentro de un agente. |
+| `swarm-kura plan start <id>` | Equipo de 2 agentes: el specifier inicia la siguiente feature sobre la base (las siguientes arrancan solas tras cada merge). |
 | `swarm-kura plan publish <id>` · `sync` · `rebase <id>` | Publica el PR de una feature · fuerza la detección de merges · devuelve una feature trabada a `pending`. |
 | `swarm-kura plan set-status <id> <estado> [--force]` | Cambia el estado de una feature a mano. |
 
@@ -473,11 +474,30 @@ código    --PR + detección de merge + siguiente feature--> coder   (automátic
 ```
 
 - **specifier**: entrevista al usuario pregunta por pregunta y divide el módulo en features secuenciales de ~400 líneas de código de producción (ver "Plan de features").
-- **coder**: recibe de cualquier rol, implementa la feature que recibe (más la visión general del plan) con TDD y entrega siempre al reviewer.
+- **coder**: recibe de cualquier rol, implementa la feature que recibe (más la visión general del plan), la prueba con tests de comportamiento (integradores, en el lenguaje de la especificación; sin test-first obligatorio) y entrega siempre al reviewer.
 - **reviewer**: revisa contra la especificación como base absoluta, ejecuta los tests, se conecta a APIs y bases reales, cubre lo que falte, y reenvía al architect cuando la revisión pasa. Todo `git_handoff` del reviewer lleva el header obligatorio `verdict: pass|fail` y el ruteo sale de ahí: `pass` va solo al architect, `fail` va solo al coder (salvo al llegar al tope de rondas, ver abajo).
 - **architect**: revisa la arquitectura completa, código muerto y ubicación de archivos; manda ajustes al coder o la señal de cierre al specifier.
 
 El ruteo no es solo una convención de prompts: `swarm_handoff` rechaza los handoffs que salen del ciclo.
+
+### Equipo de 2 agentes
+
+Con modelos cada vez más capaces, cuatro especialistas pasándose el trabajo suman idas y vueltas y contexto perdido. `swarm-kura init` ofrece un equipo de dos generales con más responsabilidad y más autonomía:
+
+```
+specifier: entrevista -> plan -> aprobación -> swarm-kura plan start <id>
+specifier: implementa la feature completa y la prueba de verdad --una feature--> reviewer
+reviewer:  revisa, arregla, prueba de verdad, arquitectura y seguridad
+reviewer  --verdict: fail--> specifier   (solo lo que el reviewer no puede resolver solo)
+reviewer  --verdict: pass--> specifier   (feature completa: el swarm publica el PR)
+```
+
+- **specifier** (specifier + coder): entrevista, escribe el plan e implementa cada feature él mismo, con todo el contexto de las decisiones. Trabaja en su propio worktree (`.worktrees/specifier`); el plan sigue en `.swarmforge/plan/` del checkout principal, que ningún agente toca. Inicia la primera feature con `swarm-kura plan start <id>`, que la pone sobre la base remota; tras cada merge el swarm inicia la siguiente solo.
+- **reviewer** (reviewer + architect): dueño de la corrección, la arquitectura y la seguridad. Ejecuta el código de verdad, escribe los tests que faltan, arregla él mismo lo que encuentra, corre mutación/DRY/CRAP, hace la auditoría de seguridad y escribe la descripción del PR. Devuelve con `verdict: fail` solo lo que no puede resolver (una especificación mal leída, comportamiento faltante, una decisión del usuario); al llegar al tope de rondas el swarm no acepta más `fail` y el reviewer cierra la feature.
+- Los dos pueden lanzar dos subagentes con contexto limpio: **`swarm-coder`** (implementa una parte acotada y bien especificada, o un lote de tests/arreglos ya diagnosticados) y **`swarm-architect`** (análisis independiente de arquitectura y seguridad). Los subagentes no hacen commit ni handoffs; el general revisa su trabajo y decide.
+- Los dos investigan en la web (`latest-practices`, `modern-web-guidance`).
+
+El equipo se elige solo al instalar (`--team 4|2` o el menú). `swarm-init --update` conserva el del proyecto: detecta el dúo porque `swarmforge.conf` tiene `specifier` y `reviewer` sin `coder` ni `architect`, y aplica sus prompts (`template/teams/duo/`).
 
 ### Historial de cada agente
 

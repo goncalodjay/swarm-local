@@ -1,11 +1,11 @@
 ---
 name: blast-radius
-description: "Find what the coder's change could break somewhere else, beyond the diff, and prove the one fact it is safe because of by running real code. Use on every coder handoff before deciding the verdict."
+description: "Find what the change under review could break somewhere else, beyond the diff, and prove the one fact it is safe because of by running real code. Use on every handoff of implemented work before deciding the verdict."
 ---
 
 # Blast radius
 
-Find what the coder's change breaks somewhere else, before it moves on. The goal is to verify that it does not affect any other part of the code, in any way.
+Find what the change under review breaks somewhere else, before it moves on. The goal is to verify that it does not affect any other part of the code, in any way.
 
 Listing the callers is not the job: grep does that in a second. The job is the breakage grep won't show you.
 
@@ -27,7 +27,7 @@ Step 4 is usually one small script that imports the same library the app ships a
 
 ## Steps
 
-1. Read the change: the coder's commits since the feature's base commit, their diff, the symbols it adds, changes and deletes, and what the code now does differently, including the part the diff doesn't spell out.
+1. Read the change: its commits since the feature's base commit, their diff, the symbols it adds, changes and deletes, and what the code now does differently, including the part the diff doesn't spell out.
 2. Find the one fact it's safe because of. Most changes that look risky are safe because of a single fact, like "this call only drops already-dead cache entries and does nothing else". If it holds, most risky cases are cleared at once. Spend your time here, not on a long list of maybes.
 3. Look where grep stops. Read the source of the library you call, and check its pinned version and any local patch. Work out when things run: async ordering, startup, unmount and teardown. Follow what a symbol search misses: the JSON an API returns, a DB column, a wire format, another language reading the same bytes, a feature flag, code three hops downstream.
 4. Be honest about each risk. Give it a real chance of happening and a real cost if it does. Keep the risks you confirmed and list the ones you checked and cleared separately. Cite a real `file:line`; a search that finds nothing is still an answer; never make up a caller or an API.

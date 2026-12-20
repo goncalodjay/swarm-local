@@ -12,7 +12,7 @@
 ## Bootstrapping a new project
 - `engram search "" --project "$ENGRAM_PROJECT"` (or any broad term for the feature area) returning nothing means this project has no shared memory yet.
 - Bootstrapping is the specifier's job, once, after the first spec is approved: save an overview memory with `engram save "Project overview" "<what/why/stack/conventions>" --type architecture --topic architecture/overview --project "$ENGRAM_PROJECT"`. That save is what creates the project inside Engram; every other role finds it afterward through `ENGRAM_PROJECT`.
-- Coder, reviewer, and architect never create the bootstrap memory. If none exists yet when you start, proceed with the task anyway; the specifier seeds it on its next turn.
+- The other roles never create the bootstrap memory. If none exists yet when you start, proceed with the task anyway; the specifier seeds it on its next turn.
 
 ## Saving (mandatory after significant work)
 - Save immediately after: a completed bug fix, an architecture/design decision, a non-obvious discovery, a configuration change, a new convention, or a durable user constraint.

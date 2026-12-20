@@ -6,6 +6,7 @@ import shutil
 from pathlib import Path
 
 from . import bank
+from . import team
 from .config import AGENT_WINDOW, RoleRow
 from .env import UTF8_ENV, shell_quote
 from .sessions import RESUME_PROMPT, SessionPlan
@@ -147,17 +148,17 @@ def _opencode_args(row: RoleRow) -> tuple[str, str]:
 # The roles that decide how things are built may read the web (see the
 # latest-practices skill); the others work from what they wrote down. Only
 # reading is pre-approved, plus the one command of modern-web-guidance.
-WEB_ROLES = ("specifier", "architect")
+WEB_ROLES = team.WEB_ROLES[team.QUAD]
 CLAUDE_WEB_TOOLS = "WebSearch,WebFetch,Bash(npx -y modern-web-guidance@latest:*)"
 CODEX_WEB_CONFIG = 'web_search="live"'
 KIRO_WEB_TOOLS = "fs_read,web_search,web_fetch"
 
 
-def web_access_args(row: RoleRow) -> str:
+def web_access_args(row: RoleRow, team_: str = team.QUAD) -> str:
     """Flags that give the role's CLI web access without a permission prompt.
     They go before the configured extra args, so those can override them.
     opencode allows its web tools by default."""
-    if row.role not in WEB_ROLES:
+    if row.role not in team.WEB_ROLES.get(team_, WEB_ROLES):
         return ""
     if row.agent == "claude":
         return f"--allowedTools={shell_quote(CLAUDE_WEB_TOOLS)} "
@@ -247,6 +248,7 @@ def build_launch_command(ctx, index: int, row: RoleRow, session: SessionPlan | N
     else:
         role_script_dir = role_worktree / "swarmforge" / "scripts"
     prompt_file = ctx.prompts_dir / f"{role}.md"
+    team_ = team.team_of_conf(ctx.config_file)
 
     _write_agent_instruction(role, role_worktree, prompt_file, agent)
 
@@ -289,6 +291,9 @@ def build_launch_command(ctx, index: int, row: RoleRow, session: SessionPlan | N
     base = (
         f"export SWARMFORGE_ROLE={shell_quote(role)} && "
         f"export ENGRAM_PROJECT={shell_quote(ctx.working_dir.name)} && "
+        # The master checkout, where the plan lives (.swarmforge/plan/), for the
+        # roles whose own worktree is elsewhere.
+        f"export SWARMFORGE_PROJECT_ROOT={project_path} && "
         + "".join(f"export {k}={shell_quote(v)} && " for k, v in UTF8_ENV.items())
         + f"export PATH={helper_path}"
         "$PATH:"
@@ -319,7 +324,7 @@ def build_launch_command(ctx, index: int, row: RoleRow, session: SessionPlan | N
         else:
             session_args = f"--session-id {shell_quote(session.session_id)} "
         agent_cmd = (
-            f"{agent_bin} {session_args}{web_access_args(row)}"
+            f"{agent_bin} {session_args}{web_access_args(row, team_)}"
             f"--append-system-prompt-file {shell_quote(str(prompt_file))} "
             f"--permission-mode acceptEdits -n {shell_quote(f'SwarmForge {display}')} "
             f"{_extra_args_prefix(row)}"
@@ -327,7 +332,7 @@ def build_launch_command(ctx, index: int, row: RoleRow, session: SessionPlan | N
         )
     elif agent == "codex":
         agent_cmd = (
-            f"{agent_bin} exec -C {shell_quote(str(role_worktree))} {web_access_args(row)}"
+            f"{agent_bin} exec -C {shell_quote(str(role_worktree))} {web_access_args(row, team_)}"
             f"{_extra_args_prefix(row)}"
             f'{inline_prompt}'
         )
@@ -384,11 +389,11 @@ def build_launch_command(ctx, index: int, row: RoleRow, session: SessionPlan | N
         if resuming:
             agent_cmd = (
                 f"{agent_bin} chat --resume-id {shell_quote(session.session_id)} "
-                f"{web_access_args(row)}{_extra_args_prefix(row)}{first_message}"
+                f"{web_access_args(row, team_)}{_extra_args_prefix(row)}{first_message}"
             )
         else:
             agent_cmd = (
-                f"{agent_bin} chat {web_access_args(row)}{_extra_args_prefix(row)}"
+                f"{agent_bin} chat {web_access_args(row, team_)}{_extra_args_prefix(row)}"
                 f'{inline_prompt}'
             )
     elif agent == "pi":

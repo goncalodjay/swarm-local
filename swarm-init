@@ -22,7 +22,7 @@ fi
 
 usage() {
   cat <<'EOF'
-Usage: swarm-init [--languages "Go, Python"] [project-directory]
+Usage: swarm-init [--languages "Go, Python"] [--team 4|2] [project-directory]
        swarm-init --update [--yes] [--languages "Go, Python"] [project-directory]
 
 Installs the local SwarmForge template into a project. No network request,
@@ -43,6 +43,11 @@ git clone, package installation, or update check is performed.
     swarm and copies the at-risk files to .swarmforge/backup-<timestamp>/.
   - Without a terminal it aborts at that point unless --yes is given.
 --yes, -y  accept the update confirmation (needed when there is no terminal).
+--team 4|2 the agent team (asked in the menu when omitted):
+  4  specifier, coder, reviewer and architect, each with a narrow job.
+  2  specifier (specification + implementation) and reviewer (review +
+     architecture + security); both can launch the swarm-coder and
+     swarm-architect subagents. --update keeps the team the project has.
 EOF
 }
 
@@ -59,8 +64,12 @@ LANGUAGES=""
 TARGET=""
 UPDATE=0
 ASSUME_YES=0
+TEAM=""
 ROLES=(specifier coder reviewer architect)
 WORKTREES=(master coder reviewer architect)
+# The two-agent team is the template plus this overlay (its role prompts,
+# project article and skill bank assignments).
+DUO_OVERLAY="$TEMPLATE_DIR/teams/duo"
 declare -A ROLE_AGENTS ROLE_PROVIDERS ROLE_MODEL_IDS ROLE_MODEL_LABELS ROLE_THINKING
 SUPPORTED_AGENTS=(claude codex copilot grok hermes kiro-cli opencode pi)
 # Flags de auto-aprobación por backend. Pi no pide permisos por herramienta; no necesita flag.
@@ -87,6 +96,14 @@ while (($#)); do
   --update | -u)
     UPDATE=1
     shift
+    ;;
+  --team | -t)
+    [[ $# -ge 2 && ("$2" == "4" || "$2" == "2") ]] || {
+      echo "--team needs 4 or 2" >&2
+      exit 2
+    }
+    TEAM="$2"
+    shift 2
     ;;
   --yes | -y)
     ASSUME_YES=1
@@ -228,6 +245,64 @@ if ((!UPDATE)); then
     exit 2
   }
 fi
+
+# set_team <4|2>: the roles and worktrees of that team.
+set_team() {
+  TEAM="$1"
+  if [[ "$TEAM" == "2" ]]; then
+    ROLES=(specifier reviewer)
+    WORKTREES=(specifier reviewer)
+  else
+    ROLES=(specifier coder reviewer architect)
+    WORKTREES=(master coder reviewer architect)
+  fi
+}
+
+choose_team() {
+  local selection
+  while :; do
+    header "Equipo de agentes"
+    mprintf '%sElige cuántos agentes forman el swarm:%s\n' "$BOLD" "$RESET"
+    mprintf '  1) 4 agentes: specifier, coder, reviewer y architect, cada uno con una tarea acotada.\n'
+    mprintf '  2) 2 agentes: specifier (especifica e implementa) y reviewer (revisa, arquitectura\n'
+    mprintf '     y seguridad). Cada uno itera con más autonomía y puede lanzar los subagentes\n'
+    mprintf '     swarm-coder y swarm-architect en un contexto limpio.\n'
+    read -r -p "Equipo [1-2] (Enter para 4 agentes): " selection
+    case "${selection:-1}" in
+    1) printf '4'; return ;;
+    2) printf '2'; return ;;
+    esac
+    mprintf 'Selección no válida.\n'
+    sleep 0.5
+  done
+}
+
+# conf_team <conf>: 2 when the conf's windows are the two-agent team (a
+# specifier and a reviewer, no coder and no architect), else 4. Same rule as
+# swarm_python/team.py.
+conf_team() {
+  awk '
+    { sub(/\r$/, "") }
+    $1 == "window" { roles[$2] = 1 }
+    END {
+      if (("coder" in roles) || ("architect" in roles)) { print 4; exit }
+      if (("specifier" in roles) && ("reviewer" in roles)) { print 2; exit }
+      print 4
+    }' "$1"
+}
+
+# apply_team_overlay <swarmforge-dir> <team>: turn a copy of the template's
+# swarmforge/ into the two-agent team's (no-op for the four-agent team).
+apply_team_overlay() {
+  local dest="$1" team="$2"
+  [[ "$team" == "2" ]] || return 0
+  [[ -d "$DUO_OVERLAY/swarmforge" ]] || {
+    echo "No se encontró la plantilla del equipo de 2 agentes en $DUO_OVERLAY." >&2
+    return 1
+  }
+  cp -R "$DUO_OVERLAY/swarmforge/." "$dest/" || return 1
+  rm -f "$dest/roles/coder.prompt" "$dest/roles/architect.prompt"
+}
 
 choose_agent() {
   local role="$1" selection
@@ -560,7 +635,8 @@ choose_thinking() {
   # The specifier runs the interview and writes the specs everything else
   # builds on, so it defaults to a higher effort than the other roles.
   local default_level="medium" default_index=4
-  if [[ "$role" == "specifier" ]]; then
+  # In the two-agent team the reviewer also owns architecture and security.
+  if [[ "$role" == "specifier" || ("$TEAM" == "2" && "$role" == "reviewer") ]]; then
     default_level="high"
     default_index=5
   fi
@@ -669,10 +745,12 @@ in_list() {
   return 1
 }
 
-# Roles shipped by the template = the role prompt files it carries.
+# Roles shipped by the template for a team (4 by default) = the role prompt
+# files it carries.
 template_roles() {
-  local file
-  for file in "$TEMPLATE_DIR"/swarmforge/roles/*.prompt; do
+  local file dir="$TEMPLATE_DIR/swarmforge/roles"
+  [[ "${1:-4}" == "2" ]] && dir="$DUO_OVERLAY/swarmforge/roles"
+  for file in "$dir"/*.prompt; do
     [[ -e "$file" ]] || continue
     basename "$file" .prompt
   done
@@ -898,8 +976,15 @@ run_update() {
   # --- 1. Reconcile roles: template vs. current swarmforge.conf -------------
   local -a tmpl_roles=() conf_roles=() stale_roles=() new_roles=()
   local -A stale_worktree=()
-  local line kw role agent wt rest
-  mapfile -t tmpl_roles < <(template_roles | tr -d '\r')
+  local line kw role agent wt rest team
+  team="$(conf_team "$conf")"
+  if [[ -n "$TEAM" && "$TEAM" != "$team" ]]; then
+    echo "No se actualizó: --update conserva el equipo del proyecto ($team agentes); no cambia a $TEAM." >&2
+    echo "Para cambiar de equipo, instala de nuevo en un proyecto sin swarmforge/." >&2
+    return 2
+  fi
+  TEAM="$team"
+  mapfile -t tmpl_roles < <(template_roles "$team" | tr -d '\r')
   while IFS= read -r line || [[ -n "$line" ]]; do
     line="${line%$'\r'}"
     [[ "$line" =~ ^[[:space:]]*window[[:space:]]+ ]] || continue
@@ -1079,8 +1164,13 @@ run_update() {
   cp -R "$TEMPLATE_DIR/swarmforge/bank" "$stage/swarmforge/bank"
   cp "$TEMPLATE_DIR/swarmforge/constitution.prompt" "$stage/swarmforge/constitution.prompt"
   for role in "${tmpl_roles[@]}"; do
+    [[ -f "$TEMPLATE_DIR/swarmforge/roles/$role.prompt" ]] || continue
     cp "$TEMPLATE_DIR/swarmforge/roles/$role.prompt" "$stage/swarmforge/roles/$role.prompt"
   done
+  apply_team_overlay "$stage/swarmforge" "$team" || {
+    rm -rf "$stage"
+    return 1
+  }
   find "$stage" -name '__pycache__' -type d -prune -exec rm -rf {} + 2>/dev/null || true
   fill_languages "$stage" || {
     rm -rf "$stage"
@@ -1126,7 +1216,7 @@ run_update() {
         printf '# Added by swarm-init --update (roles new in the template).\n'
         for role in "${new_roles[@]}"; do
           new_wt="$role"
-          [[ "$role" == "specifier" ]] && new_wt="master"
+          [[ "$role" == "specifier" && "$team" == "4" ]] && new_wt="master"
           build_config_line "$role" "$new_wt"
           printf '\n'
         done
@@ -1240,6 +1330,9 @@ if ((UPDATE)); then
   exit $?
 fi
 
+[[ -n "$TEAM" ]] || TEAM="$(choose_team)"
+set_team "$TEAM"
+
 AUTO_APPROVE="$(choose_auto_approve)"
 
 mprintf '\nConfigura el backend de cada sesión. Modelo y nivel se guardan en swarmforge/swarmforge.conf.\n'
@@ -1297,6 +1390,7 @@ cp -R "$TEMPLATE_DIR/swarmforge" "$TARGET/swarmforge"
 # modules. Those are build artifacts of the source tree, never part of an
 # installation, and their .pyc files are not text.
 find "$TARGET/swarmforge" -name '__pycache__' -type d -prune -exec rm -rf {} + 2>/dev/null || true
+apply_team_overlay "$TARGET/swarmforge" "$TEAM" || exit 1
 install -m 0755 "$TEMPLATE_DIR/swarm" "$TARGET/swarm"
 install -m 0755 "$TEMPLATE_DIR/swarm.cmd" "$TARGET/swarm.cmd"
 
@@ -1326,6 +1420,11 @@ clear_screen >&2
 mprintf '%sInstalación completada%s\n' "$BOLD" "$RESET"
 mprintf 'SwarmForge local instalado en %s\n' "$TARGET"
 mprintf 'Lenguajes configurados: %s\n' "$LANGUAGES"
+if [[ "$TEAM" == "2" ]]; then
+  mprintf 'Equipo: 2 agentes (specifier + coder, reviewer + architect) con los subagentes swarm-coder y swarm-architect\n'
+else
+  mprintf 'Equipo: 4 agentes (specifier, coder, reviewer, architect)\n'
+fi
 mprintf '\nBackends por rol:\n'
 for index in "${!ROLES[@]}"; do
   role="${ROLES[$index]}"

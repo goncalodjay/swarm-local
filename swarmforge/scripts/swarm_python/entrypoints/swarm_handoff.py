@@ -9,6 +9,7 @@ import subprocess
 
 from swarm_python import history
 from swarm_python import plan as planlib
+from swarm_python import team
 from swarm_python import worktree_ops
 from swarm_python.handoff.format import parse_draft
 from swarm_python.handoff.project import roles_file, state_dir
@@ -27,7 +28,7 @@ to: <role>[,<role>...]
 priority: NN
 task: <short-stable-task-name>
 commit: <10-char-commit-abbrev>
-verdict: pass|fail          (reviewer only, required)
+verdict: pass|fail          (reviewer only, required; it decides the route)
 
 type: note
 to: <role>[,<role>...]
@@ -294,10 +295,17 @@ def apply_feature_transition(sender, headers, recipients, canonical_commit, extr
     if headers.get("type") != "git_handoff" or not task:
         return None, extra_body
     plan_dir = planlib.locate_plan_dir()
-    if sender == "reviewer" and recipients == ["architect"]:
+    team_ = team.current_team()
+    # The security review belongs to the architect, or to the duo's reviewer:
+    # tell it which one the plan asks for on the handoff that reaches it.
+    if team_ == team.DUO:
+        to_security = sender == "specifier" and recipients == ["reviewer"]
+    else:
+        to_security = sender == "reviewer" and recipients == ["architect"]
+    if to_security:
         extra_body = _with_security_audit(plan_dir, task, extra_body)
     metrics = None
-    if sender == "coder" and recipients == ["reviewer"] and planlib.exists(plan_dir):
+    if sender == team.IMPLEMENTER[team_] and recipients == ["reviewer"] and planlib.exists(plan_dir):
         try:
             metrics = _coder_metrics(plan_dir, task, canonical_commit)
         except Exception as e:  # advisory only: never block the handoff
@@ -364,7 +372,8 @@ def main():
     validation = validate(parsed["headers"], parsed["ordered"], sender)
     all_errors = list(parsed["errors"]) + list(validation["errors"])
 
-    if not all_errors and parsed["headers"].get("type") == "git_handoff" and sender != "specifier":
+    if (not all_errors and parsed["headers"].get("type") == "git_handoff"
+            and not _is_feature_handoff(sender, parsed["headers"], validation["recipients"])):
         all_errors += history.summary_errors(parsed["body"])
 
     if all_errors:

@@ -1,16 +1,18 @@
 """Publish, merge detection, sync and next-feature dispatch for plan features.
 
-Features are strictly sequential. After the architect reports a feature
-complete, CODE (never an LLM) does the delivery:
+Features are strictly sequential. After the closing role (the architect, or
+the reviewer of the duo, see team.py) reports a feature complete, CODE (never
+an LLM) does the delivery:
 
-  1. publish      push the architect's commit to `swarm/<plan>/<feature>` and
+  1. publish      push the closing commit to `swarm/<plan>/<feature>` and
                   open a PR into the base branch (`awaiting_merge` = PR open)
   2. poll_merges  detect that the human merged the PR (gh, or the commit being
                   reachable from the base branch)
   3. sync         fast-forward the master checkout and reset the idle role
                   worktrees to the new base, never touching uncommitted work
   4. dispatch     reserve the next ready feature through the normal gate and
-                  queue the specifier -> coder handoff
+                  queue the specifier -> coder handoff (the duo: a note telling
+                  the specifier the feature started on the new base)
 
 Safety rules that hold everywhere in this module:
   * the swarm never merges a PR and never pushes to the base branch;
@@ -45,9 +47,11 @@ from pathlib import Path
 
 from . import git_guard
 from . import plan as planlib
+from . import team
 from . import worktree_ops
 from .env import env_long
 from .handoff.timefmt import now_id_ts, now_iso
+from .handoff.validate import is_completion
 from .scheduler import pending_work
 
 Result = namedtuple("Result", "rc out err")
@@ -378,13 +382,16 @@ class PlanFlow:
 
     def on_delivered(self, roles, sender, headers, recipients, body=""):
         """Daemon hook, called after a handoff was delivered. Acts only on the
-        architect -> specifier completion handoff of a plan feature. Never raises
-        and, in the daemon, returns immediately (the work runs on the worker)."""
+        completion handoff of a plan feature (architect -> specifier, or the
+        duo's reviewer -> specifier with verdict pass). Never raises and, in the
+        daemon, returns immediately (the work runs on the worker)."""
         try:
-            if sender != "architect" or list(recipients) != ["specifier"]:
+            if not is_completion(sender, recipients, headers.get("type"),
+                                 headers.get("verdict"), team.team_of(roles)):
                 return
-            if headers.get("type") != "git_handoff" or not headers.get("task"):
+            if not headers.get("task"):
                 return
+            headers = dict(headers, role=headers.get("role") or sender)
             if self.synchronous:
                 self._on_delivered(roles, headers, body)
             else:
@@ -404,7 +411,7 @@ class PlanFlow:
             if feature.get("status") != "awaiting_merge":
                 self._log("publish-skipped", task, f"status is '{feature.get('status')}', not awaiting_merge")
                 return
-            final = self._resolve_handoff_commit(roles, headers.get("commit", ""))
+            final = self._resolve_handoff_commit(roles, headers.get("commit", ""), headers.get("role", ""))
             if not final:
                 self._log("publish-skipped", task, "handoff commit does not resolve")
                 return
@@ -419,16 +426,19 @@ class PlanFlow:
             self._log("publish-error", repr(e))
             self._notify_publish_failure(roles, task, f"unexpected error: {e!r}")
 
-    def _resolve_handoff_commit(self, roles, short):
+    def _resolve_handoff_commit(self, roles, short, sender=""):
         """Full hash of the handoff's commit. An abbreviation that git reports as
-        ambiguous falls back to the architect branch tip when that tip matches."""
-        arch = (roles.get("architect") or {}).get("worktree-path") or None
+        ambiguous falls back to the closing role's branch tip when that tip matches."""
+        closer = sender or team.CLOSER[team.team_of(roles)]
+        info = roles.get(closer) or {}
+        path = info.get("worktree-path") or None
         if not short:
             return ""
-        full = self._resolve(short, cwd=arch) or self._resolve(short)
+        full = self._resolve(short, cwd=path) or self._resolve(short)
         if full:
             return full
-        tip = self._resolve("refs/heads/swarmforge-architect")
+        name = info.get("worktree-name") or closer
+        tip = self._resolve(f"refs/heads/swarmforge-{name}")
         return tip if tip and tip.startswith(short) else ""
 
     def publish(self, feature_id):
@@ -779,7 +789,7 @@ class PlanFlow:
         # The role that holds the feature in progress keeps its worktree: moving
         # it would move the work that is being done. The other roles can catch
         # up (the blocker check below already proves they are idle and clean).
-        busy = self._role_working_on(plan)
+        busy = self._role_working_on(plan, team.team_of(roles))
         actions = []
         still = {}
         for role, (name, path, why) in self._blocked_roles.items():
@@ -802,17 +812,13 @@ class PlanFlow:
         return actions
 
     @staticmethod
-    def _role_working_on(plan):
+    def _role_working_on(plan, team_=team.QUAD):
         """The role that holds the feature in progress ('' when there is none)."""
+        holders = team.HOLDER[team_]
         for f in planlib._features(plan):
             status = f.get("status")
-            if status in ("coding", "review", "arch", "awaiting_merge"):
-                return {
-                    "coding": "coder",
-                    "review": "reviewer",
-                    "arch": "architect",
-                    "awaiting_merge": "architect",
-                }[status]
+            if status in holders:
+                return holders[status]
         return ""
 
     def sync_and_advance(self, feature_id, roles, fetch_state=None):
@@ -897,12 +903,14 @@ class PlanFlow:
         if failed:
             self._defer(roles, feature, "; ".join(failed))
             return []
-        # The coder builds the next feature: without the merged base under it the
-        # work would stack on commits the base branch does not contain, and the
-        # PR would be refused at publish time. So the coder blocks the dispatch;
-        # the other roles do not (they are retried on a later poll).
+        # The implementer (the coder, or the duo's specifier) builds the next
+        # feature: without the merged base under it the work would stack on
+        # commits the base branch does not contain, and the PR would be refused
+        # at publish time. So it blocks the dispatch; the other roles do not
+        # (they are retried on a later poll).
+        implementer = team.IMPLEMENTER[team.team_of(roles)]
         coder_blocked = next(
-            (f"{role} ({path}): {why}" for role, name, path, why in blocked if role == "coder"), "")
+            (f"{role} ({path}): {why}" for role, name, path, why in blocked if role == implementer), "")
         if coder_blocked:
             self._defer(roles, feature, coder_blocked)
             return []
@@ -1064,15 +1072,16 @@ class PlanFlow:
             return False, f"{target} does not resolve"
         if roles is None:
             roles = roles_from_tsv(self.root / ".swarmforge" / "roles.tsv")
+        implementer = team.IMPLEMENTER[team.team_of(roles)]
         detail = ""
         blocked = []
         for role, info in roles.items():
             name, path = info.get("worktree-name", ""), info.get("worktree-path", "")
             if not path or name in NO_WORKTREE or _same_path(path, self.root) or not Path(path).is_dir():
                 continue
-            if role == "coder":
+            if role == implementer:
                 ok, message = worktree_ops.ensure_descends(
-                    path, f"swarmforge-{name}", head, "coder", force=True)
+                    path, f"swarmforge-{name}", head, role, force=True)
                 if not ok:
                     return False, message
                 detail = message
@@ -1092,7 +1101,7 @@ class PlanFlow:
             return False, str(e)
         self._log("reopened", feature_id, head[:10], detail)
         message = (
-            f"Feature '{feature_id}' is back in 'pending' and the coder's worktree is on the "
+            f"Feature '{feature_id}' is back in 'pending' and the {implementer}'s worktree is on the "
             f"base commit {head[:10]}. {detail} ".strip()
         )
         if blocked:
@@ -1105,14 +1114,60 @@ class PlanFlow:
                 f" Its old pull request ({feature['pr_url']}) still points at the previous "
                 f"attempt: close it before handing the feature over again. "
             )
-        message += (
-            "Hand it to the coder again (the specifier does it through the normal handoff)."
-        )
+        if implementer == "coder":
+            message += "Hand it to the coder again (the specifier does it through the normal handoff)."
+        else:
+            message += f"Start it again with `swarm-kura plan start {feature_id}`."
         try:
             self._send_note(roles, f"Feature {feature_id} reopened."[:80], message)
         except Exception as e:  # noqa: BLE001 - the reopen itself succeeded
             self._log("notify-error", repr(e))
         return True, message
+
+    def start_feature(self, feature_id, roles=None):
+        """Duo: the specifier starts the feature it is about to implement.
+
+        Same gate as the four-role specifier -> coder handoff (approved plan,
+        dependencies merged, nothing else in progress), after a fetch so the
+        base is the tip of the remote base branch. The specifier's worktree
+        must descend from that base: a worktree that is behind is fast-forwarded
+        and one that only holds the pre-merge copy of merged work is reset onto
+        it (old commits kept in a backup ref); anything else is refused, never
+        destroyed. Returns (ok, message)."""
+        if roles is None:
+            roles = roles_from_tsv(self.root / ".swarmforge" / "roles.tsv")
+        if team.team_of(roles) != team.DUO:
+            return False, ("this swarm has a coder: a feature starts with the specifier's "
+                           "git_handoff to the coder, not with `plan start`")
+        try:
+            plan = planlib.load(self.plan_dir)
+        except planlib.PlanError as e:
+            return False, str(e)
+        if planlib.feature_by_id(plan, feature_id) is None:
+            return False, f"Unknown feature '{feature_id}'."
+        base, err = self._targets(plan)
+        if err:
+            return False, err
+        if self._has_origin():
+            fetched = self._g("fetch", "origin", "--prune", timeout=self.t_fetch)
+            if fetched.rc != 0:
+                return False, f"git fetch origin failed: {fetched.err}"
+        target = f"origin/{base}" if self._has_origin() else base
+        head = self._resolve(target)
+        if not head:
+            return False, f"{target} does not resolve"
+        info = roles.get("specifier") or {}
+        name, path = info.get("worktree-name", ""), info.get("worktree-path", "")
+        detail = ""
+        if path and name not in NO_WORKTREE and not _same_path(path, self.root) and Path(path).is_dir():
+            ok, detail = worktree_ops.ensure_descends(path, f"swarmforge-{name}", head, "specifier")
+            if not ok:
+                return False, detail
+        errors, _snapshot = planlib.reserve_feature(self.plan_dir, feature_id, head)
+        if errors:
+            return False, " ".join(errors)
+        self._log("started", feature_id, head[:10], detail)
+        return True, (f"Feature '{feature_id}' started on the base {head[:10]}. {detail}".strip())
 
     def _advance_manual(self, merged_id, roles, warnings):
         plan = planlib.load(self.plan_dir)
@@ -1166,6 +1221,19 @@ class PlanFlow:
                             "The next feature was rejected by the plan gate:\n- "
                             + "\n- ".join(errors) + extra)
             return f"'{merged_id}' merged; dispatch of '{task}' rejected"
+        if team.team_of(roles) == team.DUO:
+            # The duo's specifier implements the feature itself: it is already
+            # reserved on the new base (its worktree was synced above), so the
+            # note is the dispatch.
+            try:
+                self._send_note(roles, f"Feature {merged_id} merged; {task} started."[:80],
+                                f"Feature '{merged_id}' was merged and '{task}' was started "
+                                f"automatically on the base {head[:10]}: your worktree is on it. "
+                                f"Implement '{task}' now, as your role describes.{extra}")
+            except Exception:
+                planlib.restore_feature(self.plan_dir, task, snapshot)
+                raise
+            return f"'{merged_id}' merged; started '{task}'"
         try:
             short = self._g("rev-parse", "--short=10", head).out or head[:10]
             self._write_outbox(
@@ -1203,7 +1271,7 @@ class PlanFlow:
         which only marks the ARCHITECT as "forwarded work" (sent_since_launch,
         empty task). That must not make the specifier (the role that talks to
         the human) parkable, which is what queueing it in its own outbox would do."""
-        via = "architect" if "architect" in roles else "specifier"
+        via = next((r for r in ("architect", "reviewer") if r in roles), "specifier")
         self._write_outbox(
             roles, via, sender="swarmforge", to="specifier", type_="note",
             headers=[("message", message[:80])],

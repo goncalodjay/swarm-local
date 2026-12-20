@@ -661,3 +661,60 @@ class BuildToolchainScriptTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+DUO = TEMPLATE / "teams" / "duo" / "swarmforge"
+DUO_ROWS = [
+    "window specifier claude specifier --model opus",
+    "window reviewer codex reviewer --model gpt",
+]
+
+
+@unittest.skipUnless(BASH and shutil.which("git"), "needs bash and git")
+class DuoTeamUpdateTests(unittest.TestCase):
+    """A two-agent install keeps its team: the update lays the duo overlay
+    over the template and never brings the coder or the architect back."""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.project = Path(self._tmp.name) / "proj"
+        self.project.mkdir()
+        root = self.project
+        git(root, "init", "-q", "-b", "master")
+        shutil.copytree(TEMPLATE / "swarmforge", root / "swarmforge", ignore=shutil.ignore_patterns("__pycache__"))
+        shutil.copytree(DUO, root / "swarmforge", dirs_exist_ok=True)
+        for role in ("coder", "architect"):
+            (root / "swarmforge" / "roles" / f"{role}.prompt").unlink()
+        (root / "swarmforge" / "roles" / "reviewer.prompt").write_text("OLD\n", encoding="utf-8", newline="\n")
+        for path in (root / "swarmforge").rglob("*.prompt"):
+            path.write_text(path.read_text(encoding="utf-8").replace("{{LANGUAGES}}", "Go"),
+                            encoding="utf-8", newline="\n")
+        shutil.copy(TEMPLATE / "swarm", root / "swarm")
+        shutil.copy(TEMPLATE / "swarm.cmd", root / "swarm.cmd")
+        (root / "swarmforge" / "swarmforge.conf").write_text(
+            "# header\n" + "\n".join(DUO_ROWS) + "\n", encoding="utf-8", newline="\n")
+        (root / ".swarmforge").mkdir()
+        git(root, "add", "-A")
+        git(root, "commit", "-q", "-m", "install")
+
+    def test_update_keeps_the_two_agent_team(self):
+        result = run_update(self.project, "--yes", "--languages", "Go")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        roles = self.project / "swarmforge" / "roles"
+        self.assertEqual(sorted(p.name for p in roles.glob("*.prompt")), ["reviewer.prompt", "specifier.prompt"])
+        self.assertEqual((roles / "reviewer.prompt").read_text(encoding="utf-8"),
+                         (DUO / "roles" / "reviewer.prompt").read_text(encoding="utf-8"))
+        project = (self.project / "swarmforge" / "constitution" / "articles" / "project.prompt").read_text(encoding="utf-8")
+        self.assertIn("two AI-backed agents", project)
+        self.assertIn("Project languages: Go.", project)
+        self.assertEqual((self.project / "swarmforge" / "bank" / "assignments.tsv").read_text(encoding="utf-8"),
+                         (DUO / "bank" / "assignments.tsv").read_text(encoding="utf-8"))
+        conf = (self.project / "swarmforge" / "swarmforge.conf").read_text(encoding="utf-8")
+        self.assertEqual([line for line in conf.splitlines() if line.startswith("window")], DUO_ROWS)
+
+    def test_update_refuses_to_switch_the_team(self):
+        result = run_update(self.project, "--yes", "--languages", "Go", "--team", "4")
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("conserva el equipo", result.stderr)
+        self.assertEqual((self.project / "swarmforge" / "roles" / "reviewer.prompt").read_text(encoding="utf-8"), "OLD\n")

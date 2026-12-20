@@ -15,5 +15,5 @@ Fix the fault, not the place where it surfaced. The root cause is the first plac
 ## In your review
 
 - A fix that only hides the symptom is a defect, also when the tests pass.
-- Name the root cause and every place with the same fault in the defect you send to the coder, or fix them all when you fix it yourself.
+- Name the root cause and every place with the same fault in the defect you report, or fix them all when you fix it yourself.
 - Places outside the feature go in your handoff as open items.
