@@ -21,11 +21,12 @@ commit: <10-character-commit-abbrev>
 ```
 
 - The reviewer adds one more required header to every `git_handoff`: `verdict: pass`
-  or `verdict: fail`. No other role may send `verdict`.
+  or `verdict: fail`. No other role may send `verdict`. The verdict decides the
+  route (see the Agent Cycle in the Project Rules article).
 
 - After the headers, a blank line and then a summary for the human. It is
-  required for every `git_handoff` except the specifier's (the swarm refuses the
-  draft without it) and it is kept in the swarm's history, where the human reads
+  required for every `git_handoff` except the specifier's feature dispatch to the
+  coder (the swarm refuses the draft without it) and it is kept in the swarm's history, where the human reads
   what each agent did. Write it in the plan's language, for a developer who did
   not watch the work:
 
@@ -48,32 +49,12 @@ commit: <10-character-commit-abbrev>
     know. `## Pendientes`: what is left, or "Ninguno".
   - Keep it short: a few lines per section, no diffs or logs.
 
-## Routing Table
-The swarm is a cycle. Each role has a fixed set of allowed recipients:
+## Routing
+The Agent Cycle in the Project Rules article is the routing table: each role
+sends only to the recipients of its row, and the swarm rejects anything else.
 
-| Sender    | Allowed recipients                          |
-| --------- | ------------------------------------------- |
-| specifier | coder                                       |
-| coder     | reviewer                                    |
-| reviewer  | coder, architect                            |
-| architect | coder, specifier                            |
-
-- Every role may send work to the coder. The coder answers only to the reviewer.
-- The reviewer's route follows its verdict: `verdict: pass` goes to the architect
-  only (never directly to the specifier, however small the change and including
-  re-reviews after rework); `verdict: fail` goes to the coder only. When the
-  plan's review round cap is reached, a failing review is escalated to the
-  architect only, and the swarm rejects it if addressed to the coder.
-- Before every handoff to the coder, the specifier syncs with the remote:
-  `git fetch origin --prune`, then `git pull --ff-only` on the base branch, and
-  uses `git rev-parse --short=10 HEAD` as `commit:`. The swarm rejects a commit
-  that is behind the base branch. If the pull cannot fast-forward, the
-  specifier stops and tells the user instead of sending a stale commit.
-- The reviewer and the architect each forward a git_handoff to exactly one role (a note may go to several recipients within your row).
-- A handoff reaching the specifier from the architect means the feature is
-  complete. The swarm publishes it as a pull request for the user to review
-  and dispatches the next feature after the user merges it; the specifier only
-  informs the user and handles failure notes.
+- A git_handoff goes to exactly one role (a note may go to several recipients
+  within your row).
 - Never send to a recipient outside your row. A misrouted handoff stalls the
   cycle because the specifier never receives its completion signal.
 - Always forward after completing an inbound task, regardless of what changed.
@@ -118,7 +99,7 @@ message: <one line, max 80 chars>
 - Use only the task information printed by the helper scripts.
 - If a pane wake-up arrives while already working on a task, ignore it.
 - When the task or batch is fully complete, run `done_with_current`.
-- The coder, reviewer and architect must send their own `git_handoff` for the
+- Every role except the specifier must send its own `git_handoff` for the
   task BEFORE running `done_with_current`; it refuses (`REPLY_REQUIRED`)
   otherwise. Only if a step legitimately ends without a reply, run
   `done_with_current --no-reply`.

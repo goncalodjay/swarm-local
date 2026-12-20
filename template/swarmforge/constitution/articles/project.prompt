@@ -32,17 +32,31 @@ architect --architecture sound--> specifier     (feature complete)
 specifier: merge into working branch, NO commit/push, wait for user review
 ```
 
+| Sender    | Allowed recipients |
+| --------- | ------------------ |
+| specifier | coder              |
+| coder     | reviewer           |
+| reviewer  | coder, architect   |
+| architect | coder, specifier   |
+
 - The specifier sends only to the coder.
 - The coder sends only to the reviewer, whoever sent it the work.
-- The reviewer sends to the coder for rework, and forward to the architect, always, when the review passes.
+- The reviewer's route follows its verdict: `verdict: pass` goes to the architect only, always (never directly to the specifier, however small the change and including re-reviews after rework); `verdict: fail` goes to the coder only. When the plan's review round cap is reached, a failing review is escalated to the architect only, and the swarm rejects it if addressed to the coder.
 - The architect sends adjustments to the coder and the completion signal to the specifier.
 - Every role may send work to the coder. Only the specifier closes a feature.
+- Before every handoff to the coder, the specifier syncs with the remote: `git fetch origin --prune`, then `git pull --ff-only` on the base branch, and uses `git rev-parse --short=10 HEAD` as `commit:`. The swarm rejects a commit that is behind the base branch. If the pull cannot fast-forward, the specifier stops and tells the user instead of sending a stale commit.
 - A handoff reaching the specifier from the architect means the feature is finished. The swarm itself (code, not an agent) publishes the final commit as a pull request for the user to review, detects the merge, syncs the worktrees and dispatches the next feature. The swarm never merges a pull request and never pushes to the base branch; the user does the merge.
 
 ## Specifications
 - A requested module is split by the specifier into sequential features recorded in the feature plan (`.swarmforge/plan/`): `plan.json`, `decisions.md` (the record of the interview), `general.md` and one `features/NN-<id>.md` per feature, numbered in the order they are built (dependencies first). Each feature is a vertical slice of approximately 400 lines of production code; the figure is a guide, never a limit.
 - Each feature has its own specification slice and, when the project uses Gherkin, its own Gherkin file, written by the coder from the slice's Acceptance examples (the specifier never writes `.feature` files). Features are handed to the coder strictly one at a time; the next starts only after the previous one is merged.
 - Size and scope checks are advisory. They never reject a handoff, never send work back to the specifier and never cut the coder's work short.
+
+## Tests Prove Behavior
+- Tests exist to prove that the module does what the spec asks, not to fill a coverage number. Prefer a few integration-level tests that drive the module through its real entry points (its API, CLI, handler or public functions) with real collaborators wherever the environment allows (a real database, the filesystem, a local server), and that read as the behavior they prove: their names and assertions use the language of the spec.
+- Every acceptance example and every edge case of the feature slice is proven by a test that would fail if the behavior broke.
+- Do not write tests of scaffolding, of mocks, of private helpers or of the shape of the code. A unit test earns its place only for logic that is hard to reach from the outside (parsers, calculations, state machines).
+- Every fixed defect gets a regression test that fails without the fix.
 
 ## Handoffs
 - Prefer terse, explicit handoffs that report state and request role-appropriate review. Do not include verifications or sender process narrative.

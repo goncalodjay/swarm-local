@@ -102,7 +102,7 @@ class BankTests(unittest.TestCase):
         expected = {
             "specifier": ["how", "latest-practices", "modern-web-guidance",
                           "principle-exhaust-the-design-space"],
-            "coder": ["no-comments", "principle-make-operations-idempotent", "tdd"],
+            "coder": ["behavior-tests", "no-comments", "principle-make-operations-idempotent"],
             "reviewer": ["blast-radius", "principle-fix-root-causes"],
             "architect": ["latest-practices", "modern-web-guidance", "security-audit"],
         }

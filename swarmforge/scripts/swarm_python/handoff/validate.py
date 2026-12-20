@@ -6,6 +6,7 @@ from pathlib import Path
 from .format import ALLOWED_TYPES, RESERVED_FIELDS, ALLOWED_FIELDS
 from .. import plan as planlib
 from .roles import role_known
+from .. import team
 from .timefmt import now_iso
 
 USAGE_TEXT = """\
@@ -18,7 +19,7 @@ to: <role>[,<role>...]
 priority: NN
 task: <short-stable-task-name>
 commit: <10-char-commit-abbrev>
-verdict: pass|fail          (reviewer only, required: pass -> architect, fail -> coder)
+verdict: pass|fail          (reviewer only, required; it decides the route)
 
 type: note
 to: <role>[,<role>...]
@@ -32,19 +33,17 @@ review notes. It is appended to the generated payload verbatim.
 USAGE = USAGE_TEXT
 
 
-# Cycle routing table. Each role may only hand off to its allowed recipients.
+# Cycle routing tables, one per team (see team.py). Four roles:
 # specifier -> coder            (one approved feature of the plan, see plan.py)
 # coder     -> reviewer         (every change, whoever sent the work)
 # reviewer  -> coder            (verdict fail: rework)
 #           -> architect        (verdict pass, or fail once the review round cap is hit)
 # architect -> coder            (adjustments)
 #           -> specifier        (feature complete)
-ROLE_ROUTES = {
-    "specifier": frozenset({"coder"}),
-    "coder": frozenset({"reviewer"}),
-    "reviewer": frozenset({"coder", "architect"}),
-    "architect": frozenset({"coder", "specifier"}),
-}
+# Duo:
+# specifier -> reviewer         (the implemented feature, and every rework)
+# reviewer  -> specifier        (verdict fail: rework; verdict pass: feature complete)
+ROLE_ROUTES = team.ROUTES[team.QUAD]
 
 # Recipients a single git_handoff may never combine: each of these roles forwards
 # to exactly one next role per git_handoff, so the feature status move is unambiguous.
@@ -53,24 +52,25 @@ EXCLUSIVE_FORWARDS = {
     "architect": frozenset({"coder", "specifier"}),
 }
 
-KNOWN_CYCLE_ROLES = frozenset(ROLE_ROUTES)
+KNOWN_CYCLE_ROLES = frozenset(r for table in team.ROUTES.values() for r in table)
 
 # Roles that must send a git_handoff of their own for every git_handoff they
 # take on: the work only moves forward when they reply (see done_with_current).
-# The specifier is excluded: the architect's completion handoff ends the chain
-# (the swarm publishes the PR and dispatches the next feature itself).
+# The specifier is excluded: the closing handoff (from the architect, or the
+# reviewer of the duo) ends the chain and the swarm publishes the PR itself.
 REPLY_REQUIRED_ROLES = frozenset({"coder", "reviewer", "architect"})
 
 
-def validate_route(sender, recipients, type_=None):
-    """Reject handoffs that leave the cycle defined by ROLE_ROUTES.
+def validate_route(sender, recipients, type_=None, team_=None):
+    """Reject handoffs that leave the cycle of the team (see team.py).
 
     Roles outside the standard cycle are not constrained, so projects that add
     their own roles keep working.
     """
-    if sender not in ROLE_ROUTES:
+    table = team.routes(team_ or team.current_team())
+    if sender not in table:
         return []
-    allowed = ROLE_ROUTES[sender]
+    allowed = table[sender]
     errors = []
     for r in recipients:
         if not r or r not in KNOWN_CYCLE_ROLES:
@@ -170,15 +170,23 @@ _VALID_BY_TYPE = {
 }
 
 
-def _verdict_errors(sender, type_, verdict, recipients, task, plan_dir, route_broken):
+def _verdict_errors(sender, type_, verdict, recipients, task, plan_dir, route_broken, team_=team.QUAD):
     """Reviewer verdict: required on its git_handoffs and it decides the route.
-    pass -> architect only; fail -> coder only, except once the plan's review
-    round cap is reached: then the failure is escalated to the architect only."""
+    Four roles: pass -> architect only; fail -> coder only, except once the
+    plan's review round cap is reached: then the failure is escalated to the
+    architect only. Duo: both go to the specifier, and at the cap a failure is
+    refused: the reviewer closes the feature itself."""
     if sender != "reviewer" or type_ != "git_handoff":
         if verdict and sender is not None and type_ == "git_handoff":
             return ["Header 'verdict' is only allowed on a git_handoff sent by the reviewer."]
         return []
+    duo = team_ == team.DUO
     if not verdict:
+        if duo:
+            return [
+                "Missing required header 'verdict' for a reviewer git_handoff: use 'verdict: pass' "
+                "(the feature is complete) or 'verdict: fail' (rework for the specifier)."
+            ]
         return [
             "Missing required header 'verdict' for a reviewer git_handoff: use 'verdict: pass' "
             "(review passed, send to the architect) or 'verdict: fail' (rework, send to the coder)."
@@ -187,12 +195,21 @@ def _verdict_errors(sender, type_, verdict, recipients, task, plan_dir, route_br
         return [f"Header 'verdict' must be pass or fail; got '{verdict}'."]
     if not recipients or route_broken:
         return []
-    if verdict == "pass":
+    cap = verdict == "fail" and planlib.review_cap_reached(plan_dir or planlib.locate_plan_dir(), task)
+    if duo:
+        if cap:
+            return [
+                "The review round cap for this feature is reached: it does not go back to the "
+                "specifier again. Fix the remaining defects yourself, or accept them and list "
+                "them under '## Pendientes', then send 'verdict: pass' to the specifier."
+            ]
+        expected, why = "specifier", f"verdict '{verdict}' must be sent to the specifier only"
+    elif verdict == "pass":
         expected, why = "architect", (
             "verdict 'pass' must be sent to the architect only (a passing review always goes "
             "to the architect, never to the coder or the specifier)"
         )
-    elif planlib.review_cap_reached(plan_dir or planlib.locate_plan_dir(), task):
+    elif cap:
         expected, why = "architect", (
             "the review round cap for this feature is reached, so a failing review is escalated: "
             "send it to the architect only, not back to the coder"
@@ -202,6 +219,15 @@ def _verdict_errors(sender, type_, verdict, recipients, task, plan_dir, route_br
     if recipients != [expected]:
         return [f"Invalid reviewer route: {why}; got '{','.join(recipients)}'."]
     return []
+
+
+def is_completion(sender, recipients, type_, verdict, team_):
+    """The handoff that closes a feature: the swarm publishes it as a PR."""
+    if type_ != "git_handoff" or list(recipients) != ["specifier"]:
+        return False
+    if team_ == team.DUO:
+        return sender == "reviewer" and verdict == "pass"
+    return sender == "architect"
 
 
 def validate(headers, ordered, sender=None, plan_dir=None):
@@ -277,10 +303,11 @@ def validate(headers, ordered, sender=None, plan_dir=None):
     if type_ != "note" and note_message:
         note_errors.append("Header 'message' is only allowed for note.")
 
-    route_errors = validate_route(sender, recipients, type_) if sender else []
+    team_ = team.current_team() if sender else team.QUAD
+    route_errors = validate_route(sender, recipients, type_, team_) if sender else []
 
     verdict_errors = _verdict_errors(
-        sender, type_, verdict, recipients, task_name, plan_dir, bool(route_errors)
+        sender, type_, verdict, recipients, task_name, plan_dir, bool(route_errors), team_
     )
 
     # Specifier -> coder work must be exactly one approved, ready feature.
@@ -294,8 +321,12 @@ def validate(headers, ordered, sender=None, plan_dir=None):
     if sender == "specifier" and type_ == "note" and "coder" in recipients:
         plan_errors = planlib.note_to_coder_errors(plan_dir or planlib.locate_plan_dir())
 
-    if sender == "architect" and type_ == "git_handoff" and recipients == ["specifier"]:
+    if is_completion(sender, recipients, type_, verdict, team_):
         plan_errors = planlib.full_audit_errors(plan_dir or planlib.locate_plan_dir(), task_name)
+
+    # Duo: the specifier implements a feature it started with `swarm-kura plan start`.
+    if team_ == team.DUO and sender == "specifier" and type_ == "git_handoff" and recipients == ["reviewer"]:
+        plan_errors = planlib.duo_review_errors(plan_dir or planlib.locate_plan_dir(), task_name)
 
     return {
         "recipients": recipients,

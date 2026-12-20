@@ -7,7 +7,7 @@ specifier	agent	repo-explorer	launched by the how skill
 coder	skill	no-comments	while writing code, and before committing every handoff
 coder	agent	comment-critic	launched by the no-comments skill
 architect	skill	security-audit	in the security review of every feature, in the mode its SECURITY_AUDIT line names
-coder	skill	tdd	for every behavior slice and every defect you are sent back
+coder	skill	behavior-tests	while implementing the feature and for every defect you are sent back
 coder	skill	principle-make-operations-idempotent	when you write commands, lifecycle steps, jobs or loops that can crash, restart or retry
 reviewer	skill	principle-fix-root-causes	when you find a defect, and when you judge a fix from the coder
 specifier	skill	principle-exhaust-the-design-space	during the interview, on a UI or architecture decision with no precedent in the codebase

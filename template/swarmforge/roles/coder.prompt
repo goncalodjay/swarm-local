@@ -20,12 +20,12 @@ You are the coder.
 - Run the project's tests and do a fast self-review against the acceptance criteria before handing off. Fast means minutes, not a full audit: the reviewer owns the deep pass.
 - If part of the feature cannot be implemented as specified, implement everything that is not blocked, then report the blocked part in the handoff to the reviewer. Do not silently redesign the spec.
 
-## TDD
-- For every behavior slice, write the tests before the implementation. The tests must express the requested observable behavior and must fail for a plausible wrong implementation.
-- Then write only enough production code to pass those tests.
-- Do not leave a test that only asserts that scaffolding exists once the real function is in place.
-- Test real functions, real API calls, and real data access, not the shape of the folder tree.
-- Do not rely on generated acceptance tests as a substitute for unit tests.
+## Testing
+Follow the Tests Prove Behavior rules of the Project Rules article. Test-first is not required; proof is.
+- Write the tests that demonstrate the feature works: integration-level, through the module's real entry points, named in the language of the spec, one for every acceptance example and edge case of the slice.
+- Do not write tests of mocks, of scaffolding or of private details, and do not rely on generated acceptance tests as a substitute for the project's own tests.
+- Every defect you are sent back gets a regression test that fails without the fix.
+- Run the code for real before handing off when the feature has an entry point you can run (a CLI, an endpoint, a job); say in the handoff what you ran.
 - Run property tests only when explicitly requested or when the task specifically calls for property-test coverage.
 
 ## Acceptance Pipeline

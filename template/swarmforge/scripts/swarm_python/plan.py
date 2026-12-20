@@ -38,10 +38,11 @@ IN_PROGRESS = ("coding", "review", "arch", "awaiting_merge")
 # the human CLI (`swarm-kura plan set-status`) is checked against the same table.
 # `pending` is reachable from `coding` only as a manual/rollback reset;
 # `awaiting_merge -> coding` is the human sending a reviewed feature back.
+# `review -> awaiting_merge` is the duo: its reviewer closes the feature.
 TRANSITIONS = {
     "pending": frozenset({"coding"}),
     "coding": frozenset({"review", "pending"}),
-    "review": frozenset({"coding", "arch"}),
+    "review": frozenset({"coding", "arch", "awaiting_merge"}),
     "arch": frozenset({"coding", "awaiting_merge"}),
     "awaiting_merge": frozenset({"merged", "coding"}),
     "merged": frozenset(),
@@ -1255,6 +1256,14 @@ def planned_transition(sender, recipients, verdict=None):
         return "arch", "awaiting_merge"
     if sender == "architect" and to == "coder":
         return "arch", "coding"
+    # Duo (team.py): the specifier implements, the reviewer closes. These
+    # pairs are not legal routes of the four-role team, so they never collide.
+    if sender == "specifier" and to == "reviewer":
+        return "coding", "review"
+    if sender == "reviewer" and to == "specifier" and verdict == "fail":
+        return "review", "coding"
+    if sender == "reviewer" and to == "specifier" and verdict == "pass":
+        return "review", "awaiting_merge"
     return None
 
 
@@ -1296,7 +1305,7 @@ def apply_handoff_transition(plan_dir, sender, recipients, task, verdict=None, m
                 feature["escalated"] = True
             else:
                 feature["review_rounds"] = _safe_rounds(feature) + 1
-        if sender == "coder" and dst == "review":
+        if dst == "review":
             # Stale metrics must not outlive a skipped computation.
             if metrics is not None:
                 feature["metrics"] = metrics
@@ -1366,6 +1375,33 @@ def full_audit_errors(plan_dir, task):
         f"{', '.join(missing)} not found in {audit[1]}. Run all six phases of the "
         f"security-audit skill with that output directory before completing the feature."
     ]
+
+
+def duo_review_errors(plan_dir, task):
+    """Duo: the specifier's handoff to the reviewer must carry a feature it
+    started (`swarm-kura plan start`). A task that is not a plan feature is
+    legacy work and passes, as it does in the four-role team."""
+    if not task or not exists(plan_dir):
+        return []
+    try:
+        feature = feature_by_id(load(plan_dir), task)
+    except PlanError as e:
+        return [str(e)]
+    if feature is None:
+        return []
+    status = feature.get("status")
+    if status == "pending":
+        return [
+            f"Feature '{task}' was never started: run `swarm-kura plan start {task}` before you "
+            "implement it (it puts your worktree on the base and records it), then commit and "
+            "hand it off again."
+        ]
+    if status != "coding":
+        return [
+            f"Feature '{task}' is '{status}', not 'coding': only a feature you are implementing "
+            "(or reworking after a failed review) goes to the reviewer."
+        ]
+    return []
 
 
 def note_to_coder_errors(plan_dir):

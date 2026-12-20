@@ -108,7 +108,8 @@ ${C_BOLD}swarm-kura${C_RESET} $(kura_version) — SwarmForge para tus proyectos
 
 ${C_BOLD}Uso:${C_RESET} swarm-kura <comando> [opciones]
 
-  init [dir] [-l "Go, SQL"]   Instala el swarm en un proyecto (wizard de agentes y modelos)
+  init [dir] [-l "Go, SQL"] [--team 4|2]
+                              Instala el swarm en un proyecto (wizard de equipo, agentes y modelos)
   change [rol...]             Cambia agente, modelo o thinking de uno o más roles
       --agent A --model M [--provider P] [--thinking T]   (sin preguntas)
       --from-agent claude --agent codex --model gpt-5.6-luna   (todos los roles de un agente)
@@ -141,6 +142,7 @@ cmd_init() {
   while [ $# -gt 0 ]; do
     case "$1" in
       -l | --languages) args+=("$1" "${2:?$1 necesita un valor}"); shift ;;
+      -t | --team) args+=("$1" "${2:?$1 necesita 4 o 2}"); shift ;;
       -y | --yes) args+=("$1") ;;
       -h | --help) "$ROOT/swarm-init" --help; return 0 ;;
       -*) die "Opción desconocida para init: $1" ;;

@@ -21,4 +21,4 @@ Keep it short: research the few things this task really depends on, once per fea
 
 ## Reporting
 
-Whoever builds this will not look it up. Write what you found where they will read it (the feature spec, or your handoff to the coder), in enough detail to implement it without searching: names, versions, the pattern and the source link. If you could not reach the web, say so and do not present the choice as verified.
+Whoever builds this will not look it up. Write what you found where they will read it (the feature spec, or your handoff to whoever implements it), in enough detail to implement it without searching: names, versions, the pattern and the source link. If you could not reach the web, say so and do not present the choice as verified.

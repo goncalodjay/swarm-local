@@ -47,10 +47,11 @@ exists, are loaded after this article and win over it.
      reason in one or two lines; superseded ones are marked, not deleted.
 - Keep it short (about 150 lines at most) and true. A stale section is
   worse than a missing one.
-- The coder updates it in the same commit as the change that makes it
-  outdated: a new module or folder, a new external system, a new
-  dependency direction, a new convention. The architect checks it on every
-  review and sends an outdated or missing `ARCHITECTURE.md` back to the
-  coder as a defect, or fixes it directly when the change is structural.
+- The role that writes the code updates it in the same commit as the change
+  that makes it outdated: a new module or folder, a new external system, a
+  new dependency direction, a new convention. The role that reviews the
+  architecture checks it on every review and fixes an outdated or missing
+  `ARCHITECTURE.md` itself when the change is structural, or reports it as
+  a defect otherwise.
 - If the project has no `ARCHITECTURE.md` yet, the first feature that
   touches the code creates it from what the code actually is.

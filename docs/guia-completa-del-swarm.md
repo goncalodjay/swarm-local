@@ -701,7 +701,7 @@ Al lanzar un rol pasan dos cosas:
 | Rol | Skills | Subagente |
 |---|---|---|
 | specifier | `how`, `principle-exhaust-the-design-space`, `latest-practices`, `modern-web-guidance` | `swarm-repo-explorer` |
-| coder | `tdd`, `no-comments`, `principle-make-operations-idempotent` | `swarm-comment-critic` |
+| coder | `behavior-tests`, `no-comments`, `principle-make-operations-idempotent` | `swarm-comment-critic` |
 | reviewer | `blast-radius`, `principle-fix-root-causes` | |
 | architect | `security-audit`, `latest-practices`, `modern-web-guidance` | |
 
@@ -1357,7 +1357,7 @@ Fuente: [coder.prompt](../swarmforge/roles/coder.prompt).
 
 - Implementa una feature completa.
 - Usa el slice y los criterios como referencia.
-- Hace TDD: prueba primero, implementación después.
+- Prueba con tests de comportamiento (`behavior-tests`): integradores, por los puntos de entrada reales, en el lenguaje de la especificación. Test-first no es obligatorio.
 - Ejecuta unitarias y aceptación disponibles.
 - Informa bloqueos sin rediseñar silenciosamente la especificación.
 - Hace commit.
@@ -2237,7 +2237,7 @@ Cuando queda ocioso y sin bandeja pendiente, el scheduler lo estaciona. La conve
 
 ### Paso 8: implementar y revisar
 
-Coder hace TDD, commit y handoff a reviewer conservando `task: crear-cliente`.
+Coder implementa, prueba con tests de comportamiento, hace commit y handoff a reviewer conservando `task: crear-cliente`.
 
 Después ejecuta `done_with_current.sh`.
 

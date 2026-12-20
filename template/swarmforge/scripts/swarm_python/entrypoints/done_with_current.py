@@ -12,7 +12,8 @@ from swarm_python.handoff.inbox import batch_dirs, handoff_files
 from swarm_python.handoff.project import inbox_dir, state_dir
 from swarm_python.handoff.roles import role_known, role_receive_mode
 from swarm_python.handoff.timefmt import now_iso
-from swarm_python.handoff.validate import REPLY_REQUIRED_ROLES, ROLE_ROUTES
+from swarm_python import team
+from swarm_python.handoff.validate import REPLY_REQUIRED_ROLES
 
 READY_FOR_NEXT = Path(__file__).resolve().parent / "ready_for_next.py"
 
@@ -52,7 +53,7 @@ def _unanswered_tasks(role, current_files):
     must reply but has sent nothing since it picked the handoff up. Matches by
     `task` and by `created_at >= dequeued_at`, so a reply sent in an earlier
     review round does not count."""
-    if role not in REPLY_REQUIRED_ROLES or not ROLE_ROUTES.get(role):
+    if role not in REPLY_REQUIRED_ROLES or not team.routes(team.current_team()).get(role):
         return []
     sent = [
         (header_field(p, "task"), header_field(p, "created_at") or "")
@@ -77,7 +78,7 @@ def require_reply(role, current_files, no_reply):
     missing = _unanswered_tasks(role, current_files)
     if not missing:
         return
-    targets = " or ".join(sorted(ROLE_ROUTES[role]))
+    targets = " or ".join(sorted(team.routes(team.current_team())[role]))
     fail(
         2,
         "REPLY_REQUIRED: you have not sent a handoff for "

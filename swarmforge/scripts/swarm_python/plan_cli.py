@@ -19,6 +19,8 @@ Uso: swarm-kura plan <comando>
   renumber                      ordena las features por dependencias y numera sus
                                 archivos (features/01-<id>.md, 02-...) en orden de lectura
   approve                       aprueba el plan (solo lo puede hacer una persona)
+  start <id>                    equipo de 2 agentes: inicia la siguiente feature sobre la base
+                                (lo corre el specifier antes de implementarla)
   publish <id>                  (re)publica una feature terminada: sube el commit y abre el PR
   sync                          detecta PRs mergeados, sincroniza y despacha la siguiente feature
   rebase <id>                   devuelve una feature a 'pending' y pone el worktree del coder
@@ -202,6 +204,20 @@ def _flow(plan_dir, flow=None):
     return plan_flow.PlanFlow(planlib._project_root(plan_dir))
 
 
+def cmd_start(plan_dir, feature_id, flow=None):
+    """Duo: start a feature. Allowed from inside the specifier agent."""
+    if not planlib.exists(plan_dir):
+        _err(f"No hay plan en {planlib.plan_path(plan_dir)}.")
+        return 1
+    flow = _flow(plan_dir, flow)
+    ok, message = flow.start_feature(feature_id)
+    if not ok:
+        _err(f"Feature '{feature_id}' not started: {message}")
+        return 1
+    _out(message)
+    return 0
+
+
 def cmd_publish(plan_dir, feature_id, env, flow=None):
     if not _human_only(env, "publicar una feature"):
         return 3
@@ -264,6 +280,8 @@ def main(argv, plan_dir=None, env=None, flow=None):
         return cmd_renumber(plan_dir)
     if cmd == "approve" and not rest:
         return cmd_approve(plan_dir, env)
+    if cmd == "start" and len(rest) == 1:
+        return cmd_start(plan_dir, rest[0], flow)
     if cmd == "publish" and len(rest) == 1:
         return cmd_publish(plan_dir, rest[0], env, flow)
     if cmd == "sync" and not rest:
