@@ -27,6 +27,7 @@ Every other backend is launched fresh each time, as before.
 """
 
 import json
+import os
 import shutil
 import subprocess
 import uuid
@@ -72,6 +73,22 @@ def backend_fingerprint(agent: str, extra_args: str | None) -> str:
     role, the old id belongs to another CLI (or, for hermes, to a frozen
     route), so the next launch must start fresh with the full prompt."""
     return " ".join([agent, *(extra_args or "").split()])
+
+
+def claude_session_saved(session_id: str, config_dir: Path | None = None) -> bool:
+    """Whether claude kept a conversation under this id. Claude only writes
+    `<config>/projects/<cwd slug>/<id>.jsonl` once the conversation starts, so
+    an agent closed at its trust dialog or before its first message leaves an
+    id that `--resume` rejects ("No conversation found") with exit code 1.
+    True when it cannot tell, so an unknown layout never drops a session."""
+    base = config_dir or Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude")
+    projects = base / "projects"
+    try:
+        if not projects.is_dir():
+            return True
+        return any(projects.glob(f"*/{session_id}.jsonl"))
+    except (OSError, ValueError):
+        return True
 
 
 def plan_session(agent: str, role: str, task: str, role_state: dict,

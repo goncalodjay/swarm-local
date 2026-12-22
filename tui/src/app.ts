@@ -84,6 +84,22 @@ export interface TuiIO {
   readHistory(): HistoryEntry[];
   /** The role's screen when it last finished a turn, or null. */
   readLastAnswer(role: string): string | null;
+  /** How the role's agent last ended, from its exit log, or null. */
+  readLastExit(role: string): AgentExit | null;
+}
+
+export interface AgentExit {
+  code: number;
+  at: string;
+}
+
+/** What to tell the human when the role's terminal no longer exists. */
+export function agentGoneMessage(role: string, exit: AgentExit | null): string {
+  const how = exit ? ` (exit code ${exit.code}, ${exit.at})` : "";
+  return (
+    `${role}'s agent ended${how} and its terminal is closed: ` +
+    `quit (q) and run ./swarm again; details in .swarmforge/logs/${role}-agent.log and .swarmforge/daemon/handoffd.log`
+  );
 }
 
 /** Give up waiting for a woken role this long after asking, and open its
@@ -550,7 +566,9 @@ export class App {
       },
       "attach ended",
     );
-    this.resumeAfterDetach({ code: result.code, reason: diagnosis.reason });
+    const gone = diagnosis.socketAvailable === true && diagnosis.sessionAlive === false;
+    const reason = gone ? agentGoneMessage(agent.role, this.io.readLastExit(agent.role)) : diagnosis.reason;
+    this.resumeAfterDetach({ code: result.code, reason });
   }
 
   beginAttach(): void {

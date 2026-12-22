@@ -13,7 +13,9 @@ role's agent alive and idle, the handoff daemon calls `tick` every poll:
   launched; the others are parked as soon as they are idle and empty.
 - A running role whose agent exited on its own is marked parked; if it
   still has work it is relaunched, with a fresh session when it died right
-  after launch (a resume that failed), up to MAX_FAST_EXITS times.
+  after launch (a resume that failed), up to MAX_FAST_EXITS times. The first
+  role is relaunched the same way when it failed right after launch even with
+  no work pending: nobody can talk to the swarm without it.
 
 - A running agent with unread mail (inbox/new) and no task in progress is
   sent the wake-up again with a backoff (WAKE_BACKOFF_S) until the mail is
@@ -45,8 +47,8 @@ from .env import env_long
 from .handoff.format import header_field
 from .handoff.inbox import batch_dirs, handoff_files
 from .handoff.validate import REPLY_REQUIRED_ROLES
-from .sessions import (SELF_NAMED_AGENTS, backend_fingerprint, find_kiro_session,
-                       find_opencode_session, plan_session)
+from .sessions import (SELF_NAMED_AGENTS, SessionPlan, backend_fingerprint, claude_session_saved,
+                       find_kiro_session, find_opencode_session, new_session_id, plan_session)
 
 PARK_GRACE_S = env_long("SWARMFORGE_PARK_GRACE_MS", 15000) / 1000
 # The specifier talks to the human, so it is not parked the moment it goes
@@ -165,7 +167,8 @@ def next_task(worktree: Path, fallback: str) -> str:
 
 class Scheduler:
     def __init__(self, rows, herdr, launcher, log, clock=time.time, sleep=time.sleep,
-                 kiro_lookup=find_kiro_session, opencode_lookup=find_opencode_session, wake_dir=None, last_dir=None, attached_file=None):
+                 kiro_lookup=find_kiro_session, opencode_lookup=find_opencode_session, wake_dir=None, last_dir=None, attached_file=None,
+                 log_dir=None, claude_saved=lambda session_id: True):
         """rows: RoleRow list in config order (index 0 is the specifier).
         herdr: object with pane_statuses() -> {pane_id: status},
                foreground(pane_id) -> (pgid, shell_pid),
@@ -186,6 +189,9 @@ class Scheduler:
         # turn (its last answer, whatever the agent), for the TUI.
         self.last_dir = Path(last_dir) if last_dir else None
         self.attached_file = Path(attached_file) if attached_file else None
+        # `<log_dir>/<role>-agent.log`: the launch script appends the agent's exit code.
+        self.log_dir = Path(log_dir) if log_dir else None
+        self.claude_saved = claude_saved  # session_id -> did claude keep that conversation
         self._logged = {}       # key -> (signature, time) for rate-limited logs
         self._fg_unknown = {}   # role -> clock() since which the foreground has been continuously unknown
         self._stops_this_tick = 0
@@ -300,13 +306,19 @@ class Scheduler:
         if pgid == shell_pid:
             if since_launch < START_GRACE_S:
                 return True
-            if pending and since_launch < FAST_EXIT_S:
+            code = self._exit_code(row.role, st["launched_at"] or 0)
+            # 128+ is a signal (the human's Ctrl+C), not a failed start.
+            failed = code is not None and 0 < code < 128
+            fast = since_launch < FAST_EXIT_S
+            if fast and (pending or failed):
                 st["fast_exits"] += 1
                 st["session_id"] = ""  # the resume failed: start fresh next
             self.log("agent-exited", row.role, f"pending={pending}", f"after={since_launch:.0f}s",
-                     f"fast_exits={st['fast_exits']}")
+                     f"exit_code={'unknown' if code is None else code}", f"fast_exits={st['fast_exits']}")
             self._log_exit_screen(row)
             self._mark_parked(st)
+            if index == 0 and fast and failed:
+                st["status"] = "wanted"
             return False
 
         if since_launch >= FAST_EXIT_S:
@@ -352,6 +364,21 @@ class Scheduler:
             self.log("park-pending", row.role, "agent still in the foreground; staying running")
             st["idle_since"] = now  # look again after another grace period
         return True
+
+    def _exit_code(self, role, since) -> int | None:
+        """Exit code the launch script recorded for the agent launched at
+        `since`; None when there is none (or only one from an earlier launch)."""
+        if self.log_dir is None:
+            return None
+        path = self.log_dir / f"{role}-agent.log"
+        try:
+            if path.stat().st_mtime < since:
+                return None
+            last = path.read_text(encoding="utf-8", errors="replace").rstrip().rsplit("\n", 1)[-1]
+        except OSError:
+            return None
+        found = re.search(r"agent-exit .*exit_code=(\d+)$", last)
+        return int(found.group(1)) if found else None
 
     def _log_exit_screen(self, row) -> None:
         """Keep the pane's last lines in the daemon log when an agent ends:
@@ -496,6 +523,10 @@ class Scheduler:
         task = next_task(row.worktree_path, st["task"])
         backend = backend_fingerprint(row.agent, row.extra_args)
         plan = plan_session(row.agent, row.role, task, st, backend)
+        if row.agent == "claude" and plan and plan.resume and not self.claude_saved(plan.session_id):
+            self.log("claude-resume-fallback", row.role, f"session={plan.session_id}",
+                     "claude never saved that conversation; starting fresh")
+            plan = SessionPlan(new_session_id(row.agent, row.role, task), resume=False)
         if row.agent in SELF_NAMED_AGENTS and plan and not plan.resume and st["task"] == task and task:
             self.log("kiro-resume-fallback" if row.agent == "kiro-cli" else f"{row.agent}-resume-fallback", row.role, f"task={task}",
                      "no recorded session id for this feature; starting fresh")

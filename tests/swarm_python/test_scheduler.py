@@ -25,7 +25,9 @@ from swarm_python.env import shell_quote  # noqa: E402
 from swarm_python.entrypoints import handoffd  # noqa: E402
 from swarm_python.launch import HELPER_NAMES, build_launch_command, to_msys_path  # noqa: E402
 from swarm_python.paths import build_context  # noqa: E402
-from swarm_python.sessions import RESUME_PROMPT, SessionPlan, find_kiro_session, plan_session  # noqa: E402
+from swarm_python.sessions import (  # noqa: E402
+    RESUME_PROMPT, SessionPlan, claude_session_saved,
+    find_kiro_session, plan_session)
 
 ROLES = ["specifier", "coder", "reviewer", "architect"]
 
@@ -390,6 +392,50 @@ class SchedulerTest(unittest.TestCase):
         self.assertFalse(coder_launches[1].resume)
         self.assertEqual(len(coder_launches), sched.MAX_FAST_EXITS)
         self.assertEqual(self.state["coder"]["status"], "failed")
+
+    def agent_ends(self, role, code):
+        """What the launch script leaves behind when the role's agent ends."""
+        logs = Path(self.tmp.name) / "logs"
+        logs.mkdir(exist_ok=True)
+        self.s.log_dir = logs
+        path = logs / f"{role}-agent.log"
+        with path.open("a", encoding="utf-8") as f:
+            f.write(f"2026-12-20T20:59:25-0300 agent-exit role={role} exit_code={code}\n")
+        os.utime(path, (self.clock.now, self.clock.now))
+        self.herdr.agent_up[self.row(role).pane_id] = False
+
+    def test_a_conversation_claude_never_saved_is_not_resumed(self):
+        self.s.claude_saved = lambda session_id: session_id != "never-saved"
+        self.state["specifier"].update(session_id="never-saved")
+        self.s.tick(self.state)
+        plan = self.launches[0][1]
+        self.assertFalse(plan.resume)
+        self.assertNotEqual(plan.session_id, "never-saved")
+        self.assertEqual(self.state["specifier"]["session_id"], plan.session_id)
+        self.assertIn("claude-resume-fallback", [l[0] for l in self.logs])
+
+    def test_a_specifier_that_fails_to_start_is_relaunched_fresh_then_gives_up(self):
+        self.state["specifier"].update(session_id="broken")
+        for _ in range(sched.MAX_FAST_EXITS + 2):
+            self.s.tick(self.state)
+            self.clock.now += sched.START_GRACE_S + 1
+            self.agent_ends("specifier", 1)
+            self.s.tick(self.state)
+        plans = [p for r, p in self.launches if r == "specifier"]
+        self.assertEqual([p.resume for p in plans], [True] + [False] * (sched.MAX_FAST_EXITS - 1))
+        self.assertEqual(self.state["specifier"]["status"], "failed")
+        self.assertIn("exit_code=1", next(l for l in self.logs if l[0] == "agent-exited"))
+
+    def test_a_specifier_the_human_closes_early_is_not_relaunched(self):
+        for code in (0, 130):
+            self.state = agent_state.initial_state(ROLES)
+            self.launches.clear()
+            self.s.tick(self.state)
+            self.clock.now += sched.START_GRACE_S + 1
+            self.agent_ends("specifier", code)
+            self.s.tick(self.state)
+            self.assertEqual(self.state["specifier"]["status"], "parked", code)
+            self.assertEqual(len(self.launches), 1, code)
 
     def test_agent_exit_logs_the_panes_last_lines(self):
         self.herdr.read = lambda pane_id: "boot\n\nerror: Unrecognized flag --x\n"
@@ -1354,6 +1400,39 @@ class LaunchCommandTest(unittest.TestCase):
             self.assertEqual(result.returncode, 7, (index, result.stderr))
             log = (self.root / ".swarmforge" / "logs" / "coder-agent.log").read_text(encoding="utf-8")
             self.assertIn("exit_code=7", log)
+
+    def test_only_a_specifier_that_failed_to_start_leaves_the_swarm_up(self):
+        bash = self.bash
+        if not bash:
+            self.skipTest("bash not available")
+        cases = [(1, 0, False), (0, 0, True), (130, 0, True), (1, 61, True)]
+        for code, seconds, cleans in cases:
+            marker = self.root / f"cleaned-{code}-{seconds}"
+            fake = self.root / "cleanup.sh"
+            fake.write_text(f"#!/usr/bin/env bash\ntouch {shell_quote(to_msys_path(marker))}\n",
+                            encoding="utf-8", newline="\n")
+            fake.chmod(0o755)
+            tail = self.claude_cmd(0)
+            tail = tail[tail.index("; exit_code=$?"):]
+            tail = tail.replace(shell_quote(str(SCRIPTS / "swarm-cleanup.sh")), shell_quote(to_msys_path(fake)))
+            # `wait` for the background cleanup before looking for its marker.
+            tail = tail.replace("; exit $exit_code", "; wait; exit $exit_code")
+            result = subprocess.run([bash, "-c", f"SECONDS={seconds}; (exit {code}){tail}"],
+                                    capture_output=True, text=True, timeout=30)
+            self.assertEqual(result.returncode, code, result.stderr)
+            self.assertEqual(marker.exists(), cleans, (code, seconds))
+
+
+class ClaudeSessionSavedTest(unittest.TestCase):
+    def test_only_a_written_conversation_counts_as_saved(self):
+        with tempfile.TemporaryDirectory() as d:
+            config = Path(d)
+            self.assertTrue(claude_session_saved("a", config))  # unknown layout: never drop a session
+            project = config / "projects" / "-some-worktree"
+            project.mkdir(parents=True)
+            self.assertFalse(claude_session_saved("a", config))
+            (project / "a.jsonl").write_text("{}\n", encoding="utf-8")
+            self.assertTrue(claude_session_saved("a", config))
 
 
 class DeliveryTest(unittest.TestCase):

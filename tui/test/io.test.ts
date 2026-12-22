@@ -1,6 +1,6 @@
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
-import { detachHint, NESTED_HERDR_HINT, nestedHerdrBlocked, parseLifecycles, parseTerminalId, planAttach } from "../src/io.ts";
+import { detachHint, NESTED_HERDR_HINT, nestedHerdrBlocked, parseLastExit, parseLifecycles, parseTerminalId, planAttach } from "../src/io.ts";
 
 const refused = () => "error: nested herdr is disabled by default.\nsee configuration if you want to enable it.";
 const noTerminal = () => "herdr: cannot attach without a usable terminal";
@@ -21,6 +21,14 @@ test("inside herdr a refused nested client yields the allow_nested hint", () => 
 
 test("inside herdr with nesting allowed the attach proceeds", () => {
   assert.equal(nestedHerdrBlocked("s", { HERDR_ENV: "1" }, noTerminal), null);
+});
+
+test("the agent log yields the most recent exit", () => {
+  const text =
+    "2026-12-20T20:58:42-0300 agent-exit role=specifier exit_code=0\n" +
+    "2026-12-20T20:59:25-0300 agent-exit role=specifier exit_code=1\n";
+  assert.deepEqual(parseLastExit(text), { code: 1, at: "2026-12-20T20:59:25-0300" });
+  assert.equal(parseLastExit(""), null);
 });
 
 test("agents.json statuses map to lifecycles", () => {
