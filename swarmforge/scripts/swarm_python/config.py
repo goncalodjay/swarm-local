@@ -48,6 +48,28 @@ def _session_name(role: str) -> str:
     return f"{SESSION_PREFIX}-{role}"
 
 
+CLAUDE_CONFIG_DIRECTIVE = "claude_config_dir"
+
+
+def claude_config_dir(config_file: Path) -> Path | None:
+    """The Claude account of this project: the `claude_config_dir <dir>` line of
+    swarmforge.conf, with `~` expanded. Every claude agent of the swarm starts
+    and resumes with CLAUDE_CONFIG_DIR set to it, whatever the shell that ran
+    ./swarm had. None when the line is absent (claude's own default applies)."""
+    try:
+        text = Path(config_file).read_text(encoding="utf-8")
+    except OSError:
+        return None
+    found = None
+    for raw in text.splitlines():
+        fields = raw.strip().split(None, 1)
+        if len(fields) == 2 and fields[0] == CLAUDE_CONFIG_DIRECTIVE:
+            found = fields[1].strip()
+    if not found:
+        return None
+    return Path(found).expanduser()
+
+
 def parse_config(ctx) -> list[RoleRow]:
     if not ctx.config_file.exists():
         fail(f"Config not found at {ctx.config_file}")
@@ -63,6 +85,8 @@ def parse_config(ctx) -> list[RoleRow]:
     ):
         line = raw_line.strip()
         if not line or line.startswith("#"):
+            continue
+        if line.split(None, 1)[0] == CLAUDE_CONFIG_DIRECTIVE:
             continue
         fields = line.split()
         if len(fields) < 4:

@@ -443,6 +443,16 @@ Para todos los agentes salvo Hermes (que tiene su probe propio, arriba), `swarm-
 
 `kiro-cli` se lanza como `kiro-cli chat --model <id> [--trust-all-tools] "<prompt>"`; no se reanuda entre reinicios. El probe nunca imprime secretos: solo nombres de credenciales o variables.
 
+### Cuenta de Claude por proyecto
+
+Si usás más de una cuenta de Claude (por ejemplo `CLAUDE_CONFIG_DIR=~/.claude-trabajo` y `~/.claude-personal`), fijá la del proyecto con una línea en `swarmforge/swarmforge.conf`:
+
+```
+claude_config_dir ~/.claude-trabajo
+```
+
+Todos los agentes `claude` del proyecto arrancan y se reanudan con `CLAUDE_CONFIG_DIR` apuntando ahí, y el daemon busca en esa carpeta las conversaciones que retoma. Después corrés `./swarm` normal, desde cualquier terminal. `swarm-init --claude-config DIR` escribe la línea (en una instalación nueva la toma de tu `CLAUDE_CONFIG_DIR` si está definida), y `--update --claude-config DIR` la cambia. Si la carpeta no existe, `./swarm` no arranca; si tu terminal apunta a otra cuenta, avisa y usa la del proyecto. Los demás agentes no cambian.
+
 ## Auto-aprobación de permisos
 
 `swarm-init` pregunta si los agentes deben auto-aprobar los permisos de sus herramientas (por defecto, sí). Un swarm desatendido se bloquea si un agente queda esperando confirmación, así que la auto-aprobación es el modo recomendado. Los flags se agregan a cada fila de `swarmforge/swarmforge.conf` según el backend elegido:

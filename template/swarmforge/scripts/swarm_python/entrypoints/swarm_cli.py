@@ -11,7 +11,7 @@ from dataclasses import replace
 
 from swarm_python import agent_state
 from swarm_python.ansi import BOLD, CYAN, GREEN, RED, RESET, YELLOW
-from swarm_python.config import AGENT_WINDOW, RoleRow, parse_config
+from swarm_python.config import AGENT_WINDOW, RoleRow, claude_config_dir, parse_config
 from swarm_python.deps import (
     binary_os,
     check_backends,
@@ -125,6 +125,31 @@ def prepare_workspace(ctx, roles):
     write_roles_tsv(ctx, roles)
 
 
+def check_claude_account(config_file, roles, environ=None):
+    """The Claude account of the project (`claude_config_dir` in swarmforge.conf).
+    Returns an error when it names a folder that does not exist, else None, and
+    prints a warning when the shell that ran ./swarm points elsewhere: the
+    swarm uses the project's account, not the shell's."""
+    if not any(r.agent == "claude" for r in roles):
+        return None
+    environ = os.environ if environ is None else environ
+    account = claude_config_dir(config_file)
+    shell = environ.get("CLAUDE_CONFIG_DIR", "")
+    if account is None:
+        if shell:
+            print(f"{YELLOW}Aviso: tu terminal tiene CLAUDE_CONFIG_DIR={shell}, pero este proyecto no fija "
+                  f"una cuenta de Claude. Para que los agentes la usen siempre, agrega a "
+                  f"swarmforge/swarmforge.conf la línea: claude_config_dir {shell}{RESET}")
+        return None
+    if not account.is_dir():
+        return (f"la cuenta de Claude del proyecto no existe: {account} "
+                f"(línea claude_config_dir de swarmforge/swarmforge.conf).")
+    if shell and Path(shell).expanduser().resolve() != account.resolve():
+        print(f"{YELLOW}Aviso: tu terminal tiene CLAUDE_CONFIG_DIR={shell}; los agentes Claude usan la "
+              f"cuenta del proyecto, {account}.{RESET}")
+    return None
+
+
 def report_toolchain(ctx):
     """Execute-check the bundled Gherkin tools, warn about unusable ones and leave
     the result in `.swarmforge/toolchain-check.txt` for the specifier to read.
@@ -202,6 +227,9 @@ def run_main(root: str, open_tui: bool = True):
 
     roles = parse_config(ctx)
     check_backends(roles)
+    account_error = check_claude_account(ctx.config_file, roles)
+    if account_error:
+        fail(account_error)
     for target, outcome in ensure_herdr_integrations({r.agent for r in roles}):
         if outcome == "installed":
             print(f"{GREEN}Integración de herdr instalada para {target}: su estado (trabajando, "

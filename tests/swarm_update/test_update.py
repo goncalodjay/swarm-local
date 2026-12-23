@@ -721,6 +721,19 @@ class DuoTeamUpdateTests(unittest.TestCase):
         conf = (self.project / "swarmforge" / "swarmforge.conf").read_text(encoding="utf-8")
         self.assertEqual([line for line in conf.splitlines() if line.startswith("window")], DUO_ROWS)
 
+    def test_update_sets_the_claude_account_and_a_later_update_keeps_it(self):
+        conf = self.project / "swarmforge" / "swarmforge.conf"
+        for account in ("/cuentas/personal", "/cuentas/trabajo"):
+            result = run_update(self.project, "--yes", "--languages", "Go", "--claude-config", account)
+            self.assertEqual(result.returncode, 0, result.stderr)
+        result = run_update(self.project, "--yes", "--languages", "Go",
+                            extra_env={"CLAUDE_CONFIG_DIR": "/cuentas/otra"})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        lines = conf.read_text(encoding="utf-8").splitlines()
+        self.assertEqual([l for l in lines if l.startswith("claude_config_dir")],
+                         ["claude_config_dir /cuentas/trabajo"])
+        self.assertEqual([l for l in lines if l.startswith("window")], DUO_ROWS)
+
     def test_update_refuses_to_switch_the_team(self):
         result = run_update(self.project, "--yes", "--languages", "Go", "--team", "4")
         self.assertEqual(result.returncode, 2)

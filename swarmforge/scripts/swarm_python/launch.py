@@ -7,7 +7,7 @@ from pathlib import Path
 
 from . import bank
 from . import team
-from .config import AGENT_WINDOW, RoleRow
+from .config import AGENT_WINDOW, RoleRow, claude_config_dir
 from .env import UTF8_ENV, shell_quote
 from .sessions import RESUME_PROMPT, SessionPlan
 
@@ -305,6 +305,13 @@ def build_launch_command(ctx, index: int, row: RoleRow, session: SessionPlan | N
         f"{project_path} && "
         f"cd {shell_quote(str(role_worktree))} && "
     )
+    if agent == "claude":
+        # The project's Claude account (swarmforge.conf), so a fresh start and
+        # every --resume read and write the same config dir.
+        account_dir = claude_config_dir(ctx.config_file)
+        if account_dir is not None:
+            account = to_msys_path(account_dir) if on_windows else str(account_dir)
+            base = f"export CLAUDE_CONFIG_DIR={shell_quote(account)} && " + base
     if not resuming:
         # Fail loudly rather than start the agent with an empty prompt. Uses
         # only shell builtins so it works when the pane's PATH lacks coreutils.
