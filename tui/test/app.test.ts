@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { App, HERDR_STALE_POLLS, STARTUP_TIMEOUT_MS, WAKE_TIMEOUT_MS, type Alerts, type TuiIO } from "../src/app.ts";
+import { App, HERDR_STALE_POLLS, STARTUP_TIMEOUT_MS, WAKE_TIMEOUT_MS, type AgentExit, type Alerts, type TuiIO } from "../src/app.ts";
 import { findAgentForRole, type HerdrAgent } from "../src/herdr.ts";
 import { parseHistory } from "../src/history.ts";
 import { frameModel } from "../src/render.ts";
@@ -71,6 +71,11 @@ class FakeIO implements TuiIO {
   attachedMarks: (string | null)[] = [];
   markAttached(role: string | null): void {
     this.attachedMarks.push(role);
+  }
+
+  lastExit: AgentExit | null = null;
+  readLastExit(): AgentExit | null {
+    return this.lastExit;
   }
 
   wakeRequests: string[] = [];
@@ -407,6 +412,22 @@ test("generic non-zero exit with missing session logs the session root cause", a
   assert.equal(attachEnd.fields.reason, "herdr workspace w2 no longer exists");
   assert.equal(attachEnd.fields.socket_available, true);
   assert.equal(attachEnd.fields.session_alive, false);
+});
+
+test("opening a role whose agent died says how it ended and where to look", async () => {
+  const io = new FakeIO();
+  io.sessionAlive = false;
+  io.lastExit = { code: 1, at: "2026-12-20T20:59:25-0300" };
+  const app = new App(io);
+  app.start();
+  app.selection = 1;
+  app.focus = "agents";
+  const attaching = app.press("enter");
+  io.endGeneric(1);
+  await attaching;
+  assert.match(app.attachError ?? "", /agent ended \(exit code 1, 2026-12-20T20:59:25-0300\)/);
+  assert.match(app.attachError ?? "", /run \.\/swarm again.*-agent\.log/);
+  assert.doesNotMatch(app.attachError ?? "", /allow_nested/);
 });
 
 test("generic non-zero exit with unavailable socket logs the socket root cause", async () => {

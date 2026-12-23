@@ -8,7 +8,7 @@ import { appendLogEntry, logPathForRoot } from "./log.ts";
 import { child } from "./logger.ts";
 import { attachViaPty, ptyAttachSupported } from "./attach-pty.ts";
 import { queryHerdrAgents as queryHerdrAgentsImpl } from "./herdr.ts";
-import type { TuiIO } from "./app.ts";
+import type { AgentExit, TuiIO } from "./app.ts";
 import type { AttachResult, AttachTarget, HerdrAgent, HandoffSnapshot, Lifecycle, Role, TerminalSize } from "./types.ts";
 
 const log = child("io");
@@ -209,9 +209,16 @@ export class FileSystemTuiIO implements TuiIO {
     return { cols: process.stdout.columns || 0, rows: process.stdout.rows || 0 };
   }
 
-  attach(target: AttachTarget, herdrSession: string): Promise<AttachResult> {
+  async attach(target: AttachTarget, herdrSession: string): Promise<AttachResult> {
     const { workspaceId } = target;
     const plan = planAttach(process.platform, herdrSession, target, resolveTerminalId);
+    // No terminal to stream usually means the role's workspace was closed when
+    // its agent ended. Say that (diagnoseAttachEnd) instead of falling back to
+    // the full client, whose nested-herdr refusal would hide the real cause.
+    if (plan.mode === "workspace" && !(await this.sessionExists(workspaceId))) {
+      log.warn({ event: "attach_workspace_gone", workspaceId, herdrSession }, "role workspace is gone");
+      return { code: 1, reason: "" };
+    }
     // Only the full client (workspace mode) is a nested herdr that herdr
     // refuses inside a herdr pane. `herdr terminal attach` streams a single
     // terminal and works fine from inside herdr, so do not block it.
@@ -341,6 +348,15 @@ export class FileSystemTuiIO implements TuiIO {
     }
   }
 
+  readLastExit(role: string): AgentExit | null {
+    const file = path.join(this.root, ".swarmforge", "logs", `${role}-agent.log`);
+    try {
+      return existsSync(file) ? parseLastExit(readFileSync(file, "utf8")) : null;
+    } catch {
+      return null;
+    }
+  }
+
   /** `.swarmforge/attached`: the role the human is in, rewritten every poll (the scheduler reads its age). */
   markAttached(role: string | null): void {
     const file = path.join(this.root, ".swarmforge", "attached");
@@ -406,6 +422,13 @@ export class FileSystemTuiIO implements TuiIO {
 function errMessage(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
 }
+
+/** Last `<time> agent-exit role=<role> exit_code=<n>` line of an agent log. */
+export function parseLastExit(text: string): AgentExit | null {
+  const last = [...text.matchAll(/^(\S+) agent-exit role=\S+ exit_code=(\d+)$/gm)].at(-1);
+  return last ? { at: last[1]!, code: Number(last[2]) } : null;
+}
+
 /** `bash <root>/swarm stop`: the project's launcher tears the swarm down. */
 export function stopSwarmArgs(root: string): string[] {
   return [path.join(root, "swarm"), "stop"];

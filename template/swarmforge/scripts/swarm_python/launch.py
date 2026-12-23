@@ -12,6 +12,9 @@ from .env import UTF8_ENV, shell_quote
 from .sessions import RESUME_PROMPT, SessionPlan
 
 
+# An agent that fails within this long of its launch never really started.
+FAILED_START_S = 60
+
 PROMPT_POINTER = (
     "Your full operating instructions are in the file {path}. "
     "Read that whole file now and follow it exactly before doing anything else."
@@ -429,8 +432,12 @@ def build_launch_command(ctx, index: int, row: RoleRow, session: SessionPlan | N
     )
 
     if index == 0:
+        # The human closing the first role ends the swarm. An agent that failed
+        # right after launch (bad flag, missing session) is not that: keep the
+        # daemon and the pane, so the scheduler logs why and relaunches it.
         cleanup_parts = [
             ";",
+            f'[ "$exit_code" -ge 1 ] && [ "$exit_code" -lt 128 ] && [ "$SECONDS" -lt {FAILED_START_S} ] ||',
             "{",
             "nohup",
             shell_quote(str(ctx.script_dir / "swarm-cleanup.sh")),

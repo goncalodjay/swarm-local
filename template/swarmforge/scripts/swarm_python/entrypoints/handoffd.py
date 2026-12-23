@@ -20,6 +20,7 @@ from swarm_python.launch import start_role
 from swarm_python.paths import build_context
 from swarm_python.plan_flow import DAEMON_TIMEOUTS, PlanFlow
 from swarm_python.scheduler import WAKE_MESSAGE, HerdrPanes, Scheduler
+from swarm_python.sessions import claude_session_saved
 
 SCRIPTS_DIR = Path(__file__).resolve().parent.parent.parent
 
@@ -273,6 +274,8 @@ def build_scheduler(project_root, log_file, daemon_dir):
         wake_dir=ctx.state_dir / "wake",
         last_dir=history.history_dir(ctx.state_dir) / "last",
         attached_file=ctx.state_dir / "attached",
+        log_dir=ctx.state_dir / "logs",
+        claude_saved=claude_session_saved,
     )
 
 
