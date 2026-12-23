@@ -13,7 +13,7 @@ from dataclasses import replace
 
 from swarm_python import agent_state, history
 from swarm_python.acceptance_sync import sync_acceptance
-from swarm_python.config import parse_config
+from swarm_python.config import claude_config_dir, parse_config
 from swarm_python.handoff.timefmt import now_iso
 from swarm_python.herdr_ops import pane_run
 from swarm_python.launch import start_role
@@ -266,6 +266,7 @@ def build_scheduler(project_root, log_file, daemon_dir):
     for row in rows:
         row.pane_id, row.workspace_id = recorded.get(row.role, ("", ""))
     ctx = replace(ctx, roles=tuple(rows))
+    account_dir = claude_config_dir(ctx.config_file)
     return Scheduler(
         rows,
         HerdrPanes(ctx.herdr_session),
@@ -275,7 +276,7 @@ def build_scheduler(project_root, log_file, daemon_dir):
         last_dir=history.history_dir(ctx.state_dir) / "last",
         attached_file=ctx.state_dir / "attached",
         log_dir=ctx.state_dir / "logs",
-        claude_saved=claude_session_saved,
+        claude_saved=lambda session_id: claude_session_saved(session_id, account_dir),
     )
 
 
