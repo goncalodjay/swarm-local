@@ -849,6 +849,12 @@ have_go() {
 # copy of a prebuilt is an error.
 install_toolchain() {
   local state="$1" triple stage src builder vendor tool suffix="" installed=0 missing_tool=0
+  # The two-agent team does not use Gherkin: its acceptance examples are proven
+  # by behavior tests. Drop a toolchain left by an older install and stop.
+  if [[ "${TEAM:-}" == "2" ]]; then
+    rm -rf "$state/toolchain"
+    return 0
+  fi
   builder="${SWARMFORGE_BUILD_TOOLCHAIN:-$SCRIPT_DIR/scripts/build_toolchain.sh}"
   vendor="${SWARMFORGE_TOOLCHAIN_SRC:-$SCRIPT_DIR/vendor/acceptance-pipeline-specification}"
   triple="$(host_triple)" || triple=""

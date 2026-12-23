@@ -7,14 +7,15 @@
 - Before changing code, inspect the repository to identify its build, test, formatting, and dependency commands. Use tools already available in the project or on the local machine.
 
 ## Local-Only Tooling
-- SwarmForge's own tooling (gherkin parser, gherkin mutator, gherkin IR DRY checker, swarm scripts, swarm-init, prompts) is self-contained. Do not clone, download, install, or update those from a remote repository or package registry.
+- SwarmForge's own tooling (swarm scripts, swarm-init, prompts) is self-contained. Do not clone, download, install, or update those from a remote repository or package registry.
 - Third-party language analysis tools and project dependencies (pytest, coverage, radon, pylint, mutmut, jscpd, npm/pip packages, etc.) may be installed when a task requires them and the user grants permission. Before installing, state the exact install command and ask the user. Do not auto-install.
+- Exception: the reviewer adds the property-testing library (Hypothesis, fast-check or the language's equivalent) and the mutation tool (mutmut, Stryker or the equivalent) as development dependencies of the project (or, for a mutation tool that is a CLI such as cargo-mutants or Stryker.NET, with its usual install) without asking, for the critical properties of a feature.
 - Prefer installing into the project's local environment (project venv, pyproject.toml, package.json) when one exists. Ask which tool manager to use if it is unclear.
 - If the user declines, stop and report the missing tool instead of skipping the check silently.
 
 ## Nothing of the Swarm Is Published
 - The project's history holds only the project. Never commit, push or put in a PR: `.swarmforge/`, `.worktrees/`, `swarmforge/`, `features/` and `acceptance/` at the root, `swarm`, `swarm.cmd`, or any mention of the swarm in `.gitignore`. They are excluded locally through `.git/info/exclude`, a local pre-commit guard refuses them, and the swarm refuses to publish a commit that contains them.
-- The Gherkin features and the acceptance pipeline live in `.swarmforge/acceptance/` of each role worktree; the swarm copies that folder along with every handoff.
+- This team does not use Gherkin. Acceptance examples are plain text in the feature slice and each is proven by a behavior test in the project's own test suite. The Acceptance Pipeline section of the Engineering Rules does not apply: write no `.feature` files, build no acceptance generator and run no Gherkin tools.
 
 ## Local Configuration
 - Preserve project-local SwarmForge configuration under `swarmforge/`.
