@@ -473,9 +473,10 @@ class ToolchainInstallTests(unittest.TestCase):
         (bin_dir / "gherkin-parser").write_text("existing", encoding="utf-8")
         (self.tc("PLATFORM")).write_text(platform + "\n", encoding="utf-8")
 
-    def install(self, platform, go=True, builder=None):
+    def install(self, platform, go=True, builder=None, team="4"):
         script = "\n".join(
             [
+                f'TEAM="{team}"',
                 'mprintf() { printf "$@"; }',
                 bash_function("replace_dir"),
                 bash_function("host_triple"),
@@ -493,6 +494,13 @@ class ToolchainInstallTests(unittest.TestCase):
 
     def tc(self, *parts):
         return self.state.joinpath("toolchain", *parts)
+
+    def test_the_two_agent_team_installs_no_toolchain_and_drops_an_old_one(self):
+        self.seed_existing()
+        result = self.install("linux-x64", team="2")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(self.tc().exists())
+        self.assertEqual(result.stderr, "")
 
     def test_picks_the_prebuilt_for_the_platform(self):
         for triple, name in (("linux-x64", "gherkin-parser"), ("windows-x64", "gherkin-parser.exe")):

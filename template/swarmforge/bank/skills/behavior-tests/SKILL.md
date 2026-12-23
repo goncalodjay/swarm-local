@@ -7,6 +7,15 @@ description: "Tests that prove the feature works: few, integration-level, writte
 
 A test earns its place by proving that the module does what the spec asks, so that it fails when that behavior breaks. Coverage numbers and test counts are not the goal. Writing the test first is allowed, never required.
 
+## The shape: a trophy, not a pyramid
+
+Spend effort where it buys the most confidence per test, from the bottom up:
+
+1. **Static (the base, always on).** Types, linter and compiler warnings catch whole classes of bugs before anything runs, for almost nothing. Run them first and fix what they report: `tsc --noEmit` / `ng lint` / `eslint`, `mypy` or `pyright` / `ruff`, `cargo clippy -- -D warnings`, `dotnet build -warnaserror`, `go vet`, or the project's equivalent.
+2. **Integration (the bulk).** Most tests live here: the feature driven through its real entry points with real collaborators. This is what the rest of this skill describes.
+3. **Unit (small).** Only for logic with many cases that is hard to reach from outside. Its critical rules may get property tests (`critical-properties`).
+4. **End to end (the tip, few).** Only when the feature has a UI or crosses processes: the main user path, not every case. Playwright fits React, Angular and plain web alike.
+
 ## What to test
 
 1. **The behavior of the feature, from the outside.** Drive the module through its real entry points: its public API, the HTTP handler, the CLI, the job. One test per acceptance example and per edge case of the spec, named after it.
@@ -37,4 +46,4 @@ A test earns its place by proving that the module does what the spec asks, so th
 
 ## Evidence
 
-In your handoff, report evidence, not just "tests pass": which tests prove which acceptance examples and edge cases, what you ran for real, and what you could not run and why.
+In your handoff, report evidence, not just "tests pass": which static checks ran clean, which tests prove which acceptance examples and edge cases, what you ran for real, and what you could not run and why.
