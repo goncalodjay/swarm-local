@@ -88,3 +88,49 @@ class InstallerExitTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+@unittest.skipIf(shutil.which("bash") is None or os.name == "nt", "needs a POSIX bash")
+class ClaudeConfigForwardingTests(unittest.TestCase):
+    """`swarm-kura init|update --claude-config DIR` reaches swarm-init, which
+    writes the project's Claude account into swarmforge.conf."""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        tmp = Path(self._tmp.name)
+        # A clone-like root (no INSTALL_INFO): update only updates the project.
+        self.root = tmp / "kura"
+        (self.root / "bin").mkdir(parents=True)
+        shutil.copy(Path(__file__).resolve().parents[2] / "bin" / "swarm-kura", self.root / "bin" / "swarm-kura")
+        lib = self.root / "template" / "swarmforge" / "scripts" / "lib"
+        lib.mkdir(parents=True)
+        shutil.copy(SCRIPTS / "lib" / "python.sh", lib / "python.sh")
+        self.calls = tmp / "calls"
+        init = self.root / "swarm-init"
+        init.write_text(f'#!/usr/bin/env bash\nprintf "%s\\n" "$*" >>"{self.calls}"\n')
+        init.chmod(0o755)
+        self.project = tmp / "proj"
+        (self.project / "swarmforge").mkdir(parents=True)
+        (self.project / "swarmforge" / "swarmforge.conf").write_text("window specifier claude master\n")
+        self.home = tmp / "home"
+        self.home.mkdir()
+
+    def kura(self, *args):
+        result = subprocess.run(["bash", str(self.root / "bin" / "swarm-kura"), *args], capture_output=True,
+                                text=True, cwd=self.project, env={**os.environ, "HOME": str(self.home)})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return self.calls.read_text().splitlines()
+
+    def test_update_passes_the_account_to_swarm_init(self):
+        self.assertEqual(self.kura("update", "--claude-config", "/cuentas/personal"),
+                         [f"--update --claude-config /cuentas/personal {self.project}"])
+
+    def test_update_project_passes_the_account_to_swarm_init(self):
+        self.assertEqual(self.kura("update-project", str(self.project), "--yes", "--claude-config", "/c/t"),
+                         [f"--update --yes --claude-config /c/t {self.project}"])
+
+    def test_init_passes_the_account_to_swarm_init(self):
+        (self.project / "swarmforge" / "swarmforge.conf").unlink()
+        self.assertEqual(self.kura("init", "--team", "2", "--claude-config", "/c/t"),
+                         [f"--team 2 --claude-config /c/t {self.project}"])

@@ -180,13 +180,13 @@ Los comandos de proyecto buscan `swarmforge/swarmforge.conf` en el directorio ac
 
 | Comando | Qué hace |
 | --- | --- |
-| `swarm-kura init [dir] [-l "Go, SQL"]` | Instala el swarm en el proyecto (por defecto el directorio actual) con el wizard de lenguajes, agentes, modelos y thinking. Alias: `install`. |
+| `swarm-kura init [dir] [-l "Go, SQL"] [--team 4\|2] [--claude-config DIR]` | Instala el swarm en el proyecto (por defecto el directorio actual) con el wizard de lenguajes, agentes, modelos y thinking. Alias: `install`. |
 | `swarm-kura run [dir]` | Levanta el swarm y abre la TUI (`./swarm`). Alias: `start`. |
 | `swarm-kura stop [dir]` | Detiene todos los agentes, el daemon de handoffs y la sesión de herdr (`./swarm stop`). |
 | `swarm-kura tui [dir]` | Reabre la TUI sobre un swarm que ya está corriendo (`./swarm tui`). |
 | `swarm-kura plan <subcomando>` | Pasa a `swarm-kura plan ...` (ver [Plan de features](#plan-de-features)). |
 | `swarm-kura change [rol...] [opciones]` | Cambia agente, modelo o thinking de uno o más roles sin repetir la instalación. Alias: `config`. Ver [la sección propia](#cambiar-agentes-o-modelos-swarm-kura-change). |
-| `swarm-kura update [dir] [opciones]` | Actualiza swarm-kura a la última release y, si estás dentro de un proyecto, también el proyecto. Alias: `upgrade`. Ver [Actualizar](#actualizar). |
+| `swarm-kura update [dir] [opciones]` | Actualiza swarm-kura a la última release y, si estás dentro de un proyecto, también el proyecto. Alias: `upgrade`. Con `--claude-config DIR` fija además la [cuenta de Claude del proyecto](#cuenta-de-claude-por-proyecto). Ver [Actualizar](#actualizar). |
 | `swarm-kura doctor [dir]` | Diagnóstico: bash ≥ 4, Python ≥ 3.10, git, herdr, engram, curl, los CLIs de agentes instalados y, dentro de un proyecto, la versión instalada, los agentes configurados, la TUI y el toolchain. |
 | `swarm-kura version` | Versión instalada, canal (`release`, `branch` o `local`) y ruta. |
 | `swarm-kura uninstall` | Borra `~/.swarm-kura` y el lanzador. No toca los proyectos. |
@@ -451,7 +451,14 @@ Si usás más de una cuenta de Claude (por ejemplo `CLAUDE_CONFIG_DIR=~/.claude-
 claude_config_dir ~/.claude-trabajo
 ```
 
-Todos los agentes `claude` del proyecto arrancan y se reanudan con `CLAUDE_CONFIG_DIR` apuntando ahí, y el daemon busca en esa carpeta las conversaciones que retoma. Después corrés `./swarm` normal, desde cualquier terminal. `swarm-init --claude-config DIR` escribe la línea (en una instalación nueva la toma de tu `CLAUDE_CONFIG_DIR` si está definida), y `--update --claude-config DIR` la cambia. Si la carpeta no existe, `./swarm` no arranca; si tu terminal apunta a otra cuenta, avisa y usa la del proyecto. Los demás agentes no cambian.
+Todos los agentes `claude` del proyecto arrancan y se reanudan con `CLAUDE_CONFIG_DIR` apuntando ahí, y el daemon busca en esa carpeta las conversaciones que retoma. Después corrés `./swarm` normal, desde cualquier terminal.
+
+No hace falta editar el archivo a mano:
+
+- **Proyecto ya instalado:** parado en el proyecto, `swarm-kura update --claude-config ~/.claude-personal` agrega o cambia la línea. Un `swarm-kura update` sin el flag la conserva. Si tu swarm-kura es anterior a 0.7.1, corré primero `swarm-kura update` solo, para que conozca el flag.
+- **Proyecto nuevo:** `swarm-kura init --claude-config ~/.claude-trabajo`. Sin el flag, toma tu `CLAUDE_CONFIG_DIR` si está definida.
+
+Si la carpeta no existe, `./swarm` no arranca; si tu terminal apunta a otra cuenta, avisa y usa la del proyecto. Los demás agentes no cambian.
 
 ## Auto-aprobación de permisos
 

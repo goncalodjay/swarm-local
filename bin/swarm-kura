@@ -108,7 +108,7 @@ ${C_BOLD}swarm-kura${C_RESET} $(kura_version) — SwarmForge para tus proyectos
 
 ${C_BOLD}Uso:${C_RESET} swarm-kura <comando> [opciones]
 
-  init [dir] [-l "Go, SQL"] [--team 4|2]
+  init [dir] [-l "Go, SQL"] [--team 4|2] [--claude-config DIR]
                               Instala el swarm en un proyecto (wizard de equipo, agentes y modelos)
   change [rol...]             Cambia agente, modelo o thinking de uno o más roles
       --agent A --model M [--provider P] [--thinking T]   (sin preguntas)
@@ -117,6 +117,7 @@ ${C_BOLD}Uso:${C_RESET} swarm-kura <comando> [opciones]
   update [dir]                Actualiza swarm-kura a la última versión y el proyecto actual
       --check                 solo informa si hay una versión nueva
       --force, --version TAG, --branch NOMBRE, --no-project, -y
+      --claude-config DIR     fija la cuenta de Claude del proyecto (p. ej. ~/.claude-trabajo)
   run | start [dir]           Arranca el swarm (./swarm) del proyecto
   stop [dir] · tui [dir]      Detiene el swarm · reabre la TUI
   plan ...                    Pasa el comando a ./swarm plan
@@ -143,6 +144,7 @@ cmd_init() {
     case "$1" in
       -l | --languages) args+=("$1" "${2:?$1 necesita un valor}"); shift ;;
       -t | --team) args+=("$1" "${2:?$1 necesita 4 o 2}"); shift ;;
+      -c | --claude-config) args+=(--claude-config "${2:?$1 necesita una carpeta}"); shift ;;
       -y | --yes) args+=("$1") ;;
       -h | --help) "$ROOT/swarm-init" --help; return 0 ;;
       -*) die "Opción desconocida para init: $1" ;;
@@ -181,10 +183,12 @@ cmd_change() {
     --project "$PROJECT" --catalog "$ROOT/provider-models.tsv" ${args[@]+"${args[@]}"}
 }
 
-# update_project <dir> <assume-yes>: swarm-init --update with THIS version.
+# update_project <dir> <assume-yes> [claude-config]: swarm-init --update with
+# THIS version.
 update_project() {
-  local dir="$1" yes="$2" args=(--update)
+  local dir="$1" yes="$2" claude_config="${3:-}" args=(--update)
   [ "$yes" = 1 ] && args+=(--yes)
+  [ -n "$claude_config" ] && args+=(--claude-config "$claude_config")
   info ""
   info "${C_BOLD}==>${C_RESET} Actualizando el proyecto $dir"
   run_swarm_init "${args[@]}" "$dir"
@@ -192,7 +196,7 @@ update_project() {
 }
 
 cmd_update() {
-  local check=0 force=0 yes=0 no_project=0 deps=0 version="" branch="" target="" install_args=()
+  local check=0 force=0 yes=0 no_project=0 deps=0 version="" branch="" target="" claude_config="" install_args=()
   while [ $# -gt 0 ]; do
     case "$1" in
       --check) check=1 ;;
@@ -202,6 +206,7 @@ cmd_update() {
       --deps) deps=1 ;;
       --version) version="${2:?--version necesita un tag}"; shift ;;
       --branch) branch="${2:?--branch necesita un nombre}"; shift ;;
+      -c | --claude-config) claude_config="${2:?$1 necesita una carpeta}"; shift ;;
       -*) die "Opción desconocida para update: $1" ;;
       *) target="$1" ;;
     esac
@@ -215,7 +220,7 @@ cmd_update() {
     [ "$check" = 1 ] && return 0
     local p
     p="$(find_project "$target")" || die "No hay proyecto con SwarmForge en ${target:-$PWD}."
-    update_project "$p" "$yes"
+    update_project "$p" "$yes" "$claude_config"
     return
   fi
 
@@ -278,23 +283,29 @@ cmd_update() {
   }
   local now
   now="$(tr -d '\r\n' <"$KURA_HOME/current")"
-  if [ "$force" = 0 ] && [ "$(project_version "$p")" = "$now" ]; then
+  # A new Claude account is a change to the project even when it is current.
+  if [ "$force" = 0 ] && [ -z "$claude_config" ] && [ "$(project_version "$p")" = "$now" ]; then
     ok "el proyecto $p ya está en $now"
     return 0
   fi
   # Hand over to the NEW version so the project gets the new template.
   local args=(update-project "$p")
   [ "$yes" = 1 ] && args+=(--yes)
+  [ -n "$claude_config" ] && args+=(--claude-config "$claude_config")
   exec bash "$KURA_HOME/versions/$now/bin/swarm-kura" "${args[@]}"
 }
 
 cmd_update_project() { # internal: called by `update` on the freshly installed version
-  local dir="" yes=0
+  local dir="" yes=0 claude_config=""
   while [ $# -gt 0 ]; do
-    case "$1" in -y | --yes) yes=1 ;; *) dir="$1" ;; esac
+    case "$1" in
+      -y | --yes) yes=1 ;;
+      --claude-config) claude_config="${2:?$1 necesita una carpeta}"; shift ;;
+      *) dir="$1" ;;
+    esac
     shift
   done
-  update_project "${dir:?}" "$yes"
+  update_project "${dir:?}" "$yes" "$claude_config"
 }
 
 swarm_passthrough() { # swarm_passthrough <dir-or-empty> <swarm args...>
