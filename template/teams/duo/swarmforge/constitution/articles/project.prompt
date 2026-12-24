@@ -50,9 +50,14 @@ specifier: tell the user, NO commit/push, wait for the merge
 
 ## Tests Prove Behavior
 - Tests exist to prove that the module does what the spec asks, not to fill a coverage number. Prefer a few integration-level tests that drive the module through its real entry points (its API, CLI, handler or public functions) with real collaborators wherever the environment allows (a real database, the filesystem, a local server), and that read as the behavior they prove: their names and assertions use the language of the spec.
-- Every acceptance example and every edge case of the feature slice is proven by a test that would fail if the behavior broke.
+- Measure risk covered, not code covered. Effort follows what a failure would cost: money, data loss, security, permissions, state transitions and contracts others depend on get their own tests, failure modes included; ordinary behavior gets the main path and the errors a user will really meet; appearance, wiring and configuration get no test.
+- Every acceptance example and edge case of the feature slice is accounted for, but not each with its own test: group the ones that exercise the same behavior in one test, and prove the low-risk ones with a static check or a real run, naming it as the evidence.
+- Test budget: about 10 test functions for a feature of about 400 lines of production code, a parametrized test counting as one. It is a ceiling to stay under, not a target. Go over it only for high-risk behavior, and say in the handoff which risk needed it.
+- The specifier writes the feature's tests; the reviewer adds one only for a high-risk behavior nothing proves. Nobody writes a second test for behavior already proven. When the high-risk behavior is proven, testing is finished: move on.
+- Do not raise coverage for its own sake: no coverage target, and no test written to improve a metric.
+- Maintain by pruning. For the tests a feature touches: keep the stable ones on critical behavior, refactor the valuable ones that are flaky or badly written, and delete the redundant ones and those of behavior that no longer exists. Find out why a test fails before you change or delete it: never delete one to get a green run. Leave tests outside the feature alone and mention them as pending.
 - Do not write tests of scaffolding, of mocks, of private helpers or of the shape of the code. A unit test earns its place only for logic that is hard to reach from the outside (parsers, calculations, state machines).
-- Every fixed defect gets a regression test that fails without the fix.
+- A fixed defect gets a regression test that fails without the fix when it could plausibly come back and would matter; extend an existing test when one is close. For a trivial or cosmetic fix, running the code is enough.
 
 ## Handoffs
 - Prefer terse, explicit handoffs that report state and evidence. Do not include sender process narrative.

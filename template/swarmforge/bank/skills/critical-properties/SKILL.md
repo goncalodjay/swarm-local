@@ -9,7 +9,7 @@ Most of a feature is proven by its behavior tests. A few rules carry the weight:
 
 ## 1. Pick the properties (at most 3)
 
-- Start from the slice's `## Critical properties` section. If it has none, read the diff and pick the functions where a wrong result costs most: money, data loss, security, parsing, state transitions, anything every other part depends on. If nothing qualifies, write "no critical properties" in your summary and stop.
+- Start from the slice's `## Critical properties` section. If it has none, pick one from the diff only when a wrong result would clearly be expensive: money, data loss, security, a state transition, a parser others depend on. Most features have none: then write "no critical properties" in your summary and stop.
 - A property must be something the code promises: the spec, a docstring, the types, or what its callers rely on. Never invent a rule the spec does not state; that only produces false failures.
 - Good shapes: round trip (`decode(encode(x)) == x`), invariant (total is conserved, a list stays sorted, a status only moves forward), idempotence (`f(f(x)) == f(x)`, a retry changes nothing), equivalence with a simple reference implementation, and a metamorphic relation (adding an item never lowers the total).
 - Write each one as one plain sentence before you write code.
@@ -49,7 +49,7 @@ Only a real bug counts as a defect.
   - Go: gremlins or go-mutesting. Java and Kotlin: PIT, with `targetClasses` set to those classes.
 - With no mutation tool for the language, mutate by hand: for each critical function apply 5 to 10 single changes (flip a comparison, drop a branch, return early, change a constant, off-by-one), run the property tests after each, and revert. Report it as manual mutation.
 - Budget: about 50 mutants per property. When a file has many more, narrow the range to the function.
-- A surviving mutant means one of two things: a missing case (strengthen the property or add the example that kills it) or an equivalent mutant (same behavior; ignore it and say so). Do not chase the last survivor.
+- A surviving mutant means one of two things: a missing case (strengthen the property or add the example that kills it) or an equivalent mutant (same behavior; ignore it and say so). Do one round of strengthening, not more, and do not chase the last survivor.
 - A test that kills no mutant of the code it claims to test proves nothing: replace it with a property or delete it.
 
 ## Evidence
