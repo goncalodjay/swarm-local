@@ -154,6 +154,32 @@ def _opencode_args(row: RoleRow) -> tuple[str, str]:
 WEB_ROLES = team.WEB_ROLES[team.QUAD]
 CLAUDE_WEB_TOOLS = "WebSearch,WebFetch,Bash(npx -y modern-web-guidance@latest:*)"
 CODEX_WEB_CONFIG = 'web_search="live"'
+
+
+# What codex turns on and leaves on when a signal ends it: mouse reporting,
+# focus events, bracketed paste, extended keys, the alternate screen, a hidden
+# cursor and a raw tty.
+_CODEX_TERMINAL_RESET = (
+    r"\033[?1000l\033[?1002l\033[?1003l\033[?1006l\033[?1004l\033[?2004l"
+    r"\033[>4;0m\033[<u\033[?1049l\033[>4;0m\033[<u\033[?2026l\033[?25h"
+)
+# The scheduler parks a role with SIGTERM to the whole process group. Bash runs
+# this trap once codex is gone, and it exits there, so the first role's cleanup
+# (which ends the swarm) still does not run. Without it, mouse events land on
+# the pane's shell prompt and corrupt the next launch command.
+CODEX_TERM_TRAP = f"trap 'printf \"{_CODEX_TERMINAL_RESET}\"; stty sane 2>/dev/null; exit 143' TERM"
+
+
+def codex_trust_config(*folders) -> str:
+    """Config override that trusts the swarm's own folders for this launch only.
+    Without it codex stops at a "Trust this folder?" dialog in every new
+    worktree, even with approvals bypassed. A TOML basic string escapes like
+    JSON, so Windows paths survive."""
+    paths = dict.fromkeys(str(f) for f in folders)
+    entries = ",".join(f'{json.dumps(p, ensure_ascii=False)}={{trust_level="trusted"}}' for p in paths)
+    return f"projects={{{entries}}}"
+
+
 KIRO_WEB_TOOLS = "fs_read,web_search,web_fetch"
 
 
@@ -270,7 +296,7 @@ def build_launch_command(ctx, index: int, row: RoleRow, session: SessionPlan | N
         inline_prompt = f'"$(<{shell_quote(str(prompt_file))})"'
 
     resuming = session is not None and session.resume
-    if agent in ("kiro-cli", "opencode") and not (session is not None and session.session_id):
+    if agent in ("codex", "kiro-cli", "opencode") and not (session is not None and session.session_id):
         resuming = False  # nothing recorded to continue: start fresh with the full prompt
 
     on_windows = os.name == "nt"
@@ -341,10 +367,18 @@ def build_launch_command(ctx, index: int, row: RoleRow, session: SessionPlan | N
             f"{first_message}"
         )
     elif agent == "codex":
+        # The interactive TUI, not `codex exec`: that one answers once and exits,
+        # so nobody could talk to the role or wake it. --no-daemon keeps the agent
+        # in this process: a shared daemon would run its commands without the
+        # role's environment and outlive the stop. Codex keeps neither model nor
+        # approvals across a resume, so the configured args go in every time.
+        trust = codex_trust_config(role_worktree, ctx.working_dir)
+        session_args = f"{shell_quote(session.session_id)} " if resuming else ""
         agent_cmd = (
-            f"{agent_bin} exec -C {shell_quote(str(role_worktree))} {web_access_args(row, team_)}"
-            f"{_extra_args_prefix(row)}"
-            f'{inline_prompt}'
+            f"{CODEX_TERM_TRAP} && "
+            f"{agent_bin} {'resume ' if resuming else ''}--no-daemon -c {shell_quote(trust)} "
+            f"-C {shell_quote(str(role_worktree))} {web_access_args(row, team_)}"
+            f"{_extra_args_prefix(row)}{session_args}{first_message}"
         )
     elif agent == "copilot":
         agent_cmd = (

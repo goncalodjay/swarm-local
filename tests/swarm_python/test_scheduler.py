@@ -7,6 +7,7 @@ Run from the repo root:  python3 -m unittest discover -s tests/swarm_python
 import json
 import os
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -23,7 +24,7 @@ from swarm_python import agent_state, scheduler as sched  # noqa: E402
 from swarm_python.config import RoleRow  # noqa: E402
 from swarm_python.env import shell_quote  # noqa: E402
 from swarm_python.entrypoints import handoffd  # noqa: E402
-from swarm_python.launch import HELPER_NAMES, build_launch_command, to_msys_path  # noqa: E402
+from swarm_python.launch import CODEX_TERM_TRAP, HELPER_NAMES, build_launch_command, to_msys_path  # noqa: E402
 from swarm_python.paths import build_context  # noqa: E402
 from swarm_python.sessions import (  # noqa: E402
     RESUME_PROMPT, SessionPlan, claude_session_saved,
@@ -1040,7 +1041,7 @@ class StateFileTest(unittest.TestCase):
 
 class SessionPlanTest(unittest.TestCase):
     def test_backends_without_resume_always_start_fresh(self):
-        self.assertIsNone(plan_session("codex", "coder", "login", {"task": "login", "session_id": "x"}))
+        self.assertIsNone(plan_session("copilot", "coder", "login", {"task": "login", "session_id": "x"}))
 
     def test_hermes_session_names_are_readable_and_unique(self):
         a = plan_session("hermes", "coder", "login", {})
@@ -1103,6 +1104,58 @@ class LaunchCommandTest(unittest.TestCase):
         self.assertIn("--resume u-1 ", resumed)
         self.assertIn(RESUME_PROMPT, resumed)
         self.assertNotIn('"$(<', resumed)
+
+    def test_codex_opens_its_tui_trusted_and_resumes_the_recorded_session(self):
+        fresh = self.command("codex", SessionPlan("", resume=False))
+        resumed = self.command("codex", SessionPlan("u-3", resume=True))
+        for cmd in (fresh, resumed):
+            self.assertNotIn(" exec ", cmd)
+            self.assertIn("--no-daemon ", cmd)
+            self.assertIn('={trust_level="trusted"}', cmd)
+        self.assertIn('"$(<', fresh)
+        self.assertNotIn(" resume ", fresh)
+        self.assertIn("/usr/bin/codex resume ", resumed)
+        self.assertIn(f"u-3 {shell_quote(RESUME_PROMPT)}", resumed)
+        self.assertNotIn('"$(<', resumed)
+        unrecorded = self.command("codex", SessionPlan("", resume=True))
+        self.assertNotIn(" resume ", unrecorded)
+
+    @unittest.skipUnless(os.name == "posix", "parking signals the process group on POSIX only")
+    def test_parking_codex_restores_the_terminal_and_never_ends_the_swarm(self):
+        fake = self.root / "codex-fake"
+        fake.write_text("#!/bin/sh\necho up\nexec sleep 30\n", encoding="utf-8")
+        fake.chmod(0o755)
+        script = f"{CODEX_TERM_TRAP} && {shell_quote(str(fake))}; touch {shell_quote(str(self.root / 'cleanup-ran'))}"
+        proc = subprocess.Popen([self.bash, "-c", script], stdout=subprocess.PIPE, stdin=subprocess.DEVNULL,
+                                start_new_session=True)
+        self.assertEqual(proc.stdout.readline(), b"up\n")
+        os.killpg(proc.pid, signal.SIGTERM)
+        out, _ = proc.communicate(timeout=10)
+        self.assertIn(b"\x1b[?1000l", out)
+        self.assertIn(b"\x1b[?1049l", out)
+        self.assertEqual(proc.returncode, 143)
+        self.assertFalse((self.root / "cleanup-ran").exists())
+
+    def test_find_codex_session_returns_only_this_launch_of_this_worktree(self):
+        from swarm_python import sessions
+        day = self.root / "codex" / "sessions" / "2026" / "12" / "24"
+        day.mkdir(parents=True)
+        launch = 1_800_000_000.0
+
+        def session(sid, offset, cwd=self.root, **extra):
+            stamp = datetime.fromtimestamp(launch + offset, tz=timezone.utc).isoformat().replace("+00:00", "Z")
+            meta = {"id": sid, "cwd": str(cwd), "timestamp": stamp, "source": "cli", **extra}
+            (day / f"rollout-{sid}.jsonl").write_text(json.dumps({"payload": meta}) + "\n", encoding="utf-8")
+            os.utime(day / f"rollout-{sid}.jsonl", (launch + 60, launch + 60))
+
+        session("earlier-feature", -600)
+        session("other-worktree", 1, cwd=self.root / "other")
+        session("subagent", 1, source={"subagent": "review"})
+        (day / "rollout-broken.jsonl").write_text("not json\n", encoding="utf-8")
+        home = self.root / "codex"
+        self.assertIsNone(sessions.find_codex_session(self.root, launch, home)[0])
+        session("mine", 2)
+        self.assertEqual(sessions.find_codex_session(self.root, launch, home), ("mine", ""))
 
     def test_pi_uses_one_flag_for_both(self):
         fresh = self.command("pi", SessionPlan("u-2", resume=False))

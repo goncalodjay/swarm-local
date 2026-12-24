@@ -441,6 +441,8 @@ Para todos los agentes salvo Hermes (que tiene su probe propio, arriba), `swarm-
 | `kiro-cli` | `kiro-cli whoami --format json` | `kiro-cli chat --list-models --format json` |
 | `copilot`, `grok` | desconocida | solo TSV |
 
+`codex` se lanza en su pantalla interactiva, sin su servidor compartido (`--no-daemon`, probado con codex 0.164.0), y se reanuda con `codex resume <id>`: el scheduler guarda el id de la sesión que codex creó en ese worktree. El swarm marca como confiables sus propias carpetas solo para ese arranque, sin escribir en `~/.codex/config.toml`, así que no aparece el diálogo "Trust this folder?". Los permisos se saltean solo si la fila del rol lleva `--dangerously-bypass-approvals-and-sandbox` (`swarm-kura change ... --auto-approve`).
+
 `kiro-cli` se lanza como `kiro-cli chat --model <id> [--trust-all-tools] "<prompt>"`; no se reanuda entre reinicios. El probe nunca imprime secretos: solo nombres de credenciales o variables.
 
 ### Cuenta de Claude por proyecto
