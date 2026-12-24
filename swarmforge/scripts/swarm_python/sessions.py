@@ -22,6 +22,10 @@ nothing has to be scraped from their output afterwards:
            worktree and launch time) and a later launch for the same feature
            continues it with `--session <id>`, so the constitution and role
            prompt are not read (and paid for) again.
+  codex    owns the session identity too: the scheduler records the id of
+           the session file codex wrote for a fresh launch
+           (find_codex_session, by worktree and launch time) and a later
+           launch continues it with `codex resume <id>`.
 
 Every other backend is launched fresh each time, as before.
 """
@@ -35,9 +39,9 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-RESUMABLE_AGENTS = {"claude", "pi", "hermes", "kiro-cli", "opencode"}
+RESUMABLE_AGENTS = {"claude", "codex", "pi", "hermes", "kiro-cli", "opencode"}
 # Backends that name their own session: the id is looked up after a fresh launch.
-SELF_NAMED_AGENTS = {"kiro-cli", "opencode"}
+SELF_NAMED_AGENTS = {"codex", "kiro-cli", "opencode"}
 
 RESUME_PROMPT = (
     "You have new handoff mail. Run ready_for_next and follow its output."
@@ -101,7 +105,7 @@ def plan_session(agent: str, role: str, task: str, role_state: dict,
     recorded = role_state.get("backend") or ""
     if backend is not None and recorded and recorded != backend:
         return SessionPlan(new_session_id(agent, role, task), resume=False)
-    # For kiro-cli and opencode session_id is only ever a real, recorded id
+    # For codex, kiro-cli and opencode session_id is only ever a real, recorded id
     # (or ""), so the check below never resumes anything it did not create.
     if role_state.get("session_id") and role_state.get("task") == task:
         return SessionPlan(role_state["session_id"], resume=True)
@@ -194,3 +198,40 @@ def find_opencode_session(cwd: Path, since_epoch: float, binary: str | None = No
     if not candidates:
         return None, "no session created in this worktree at or after the launch time"
     return max(candidates)[1], ""
+
+
+def find_codex_session(cwd: Path, since_epoch: float, home: Path | None = None) -> tuple[str | None, str]:
+    """The codex session a fresh launch created in `cwd`: the first one started
+    there at or after `since_epoch` (the launch time). Returns (session_id, "")
+    or (None, reason). Codex has no command that lists sessions, so this reads
+    the first line (`session_meta`) of its session files. Subagents write their
+    own files in the same worktree and are never returned."""
+    home = home or Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
+    try:
+        want = Path(cwd).resolve()
+    except OSError:
+        want = Path(cwd)
+    floor_epoch = since_epoch - KIRO_CLOCK_SKEW_S
+    floor = datetime.fromtimestamp(floor_epoch, tz=timezone.utc)
+    candidates = []
+    try:
+        for path in (home / "sessions").glob("*/*/*/rollout-*.jsonl"):
+            try:
+                if path.stat().st_mtime < floor_epoch:
+                    continue
+                with path.open(encoding="utf-8", errors="replace") as handle:
+                    meta = json.loads(handle.readline()).get("payload")
+                if not isinstance(meta, dict) or not meta.get("id") or not meta.get("cwd"):
+                    continue
+                if isinstance(meta.get("source"), dict) or meta.get("thread_source") == "subagent":
+                    continue
+                started = _parse_time(meta.get("timestamp"))
+                if started is not None and started >= floor and Path(meta["cwd"]).resolve() == want:
+                    candidates.append((started, meta["id"]))
+            except (OSError, ValueError, AttributeError, TypeError):
+                continue
+    except OSError as e:
+        return None, f"lookup failed: {type(e).__name__}: {e}"
+    if not candidates:
+        return None, "no session started in this worktree at or after the launch time"
+    return min(candidates)[1], ""

@@ -48,7 +48,8 @@ from .handoff.format import header_field
 from .handoff.inbox import batch_dirs, handoff_files
 from .handoff.validate import REPLY_REQUIRED_ROLES
 from .sessions import (SELF_NAMED_AGENTS, SessionPlan, backend_fingerprint, claude_session_saved,
-                       find_kiro_session, find_opencode_session, new_session_id, plan_session)
+                       find_codex_session, find_kiro_session, find_opencode_session, new_session_id,
+                       plan_session)
 
 PARK_GRACE_S = env_long("SWARMFORGE_PARK_GRACE_MS", 15000) / 1000
 # The specifier talks to the human, so it is not parked the moment it goes
@@ -168,7 +169,7 @@ def next_task(worktree: Path, fallback: str) -> str:
 class Scheduler:
     def __init__(self, rows, herdr, launcher, log, clock=time.time, sleep=time.sleep,
                  kiro_lookup=find_kiro_session, opencode_lookup=find_opencode_session, wake_dir=None, last_dir=None, attached_file=None,
-                 log_dir=None, claude_saved=lambda session_id: True):
+                 log_dir=None, claude_saved=lambda session_id: True, codex_lookup=find_codex_session):
         """rows: RoleRow list in config order (index 0 is the specifier).
         herdr: object with pane_statuses() -> {pane_id: status},
                foreground(pane_id) -> (pgid, shell_pid),
@@ -183,6 +184,7 @@ class Scheduler:
         self.sleep = sleep
         self.kiro_lookup = kiro_lookup  # (cwd, since_epoch) -> (session_id | None, reason)
         self.opencode_lookup = opencode_lookup
+        self.codex_lookup = codex_lookup
         # `<wake_dir>/<role>` is a request (from the TUI) to launch a parked role.
         self.wake_dir = Path(wake_dir) if wake_dir else None
         # `<last_dir>/<role>.txt`: the role's screen when it last finished a
@@ -413,7 +415,7 @@ class Scheduler:
             self._log_limited(("last-screen", row.role), repr(e), "last-screen-error", row.role, repr(e))
 
     def _record_agent_session(self, row, st, now) -> None:
-        """kiro-cli and opencode pick their own session id. Find the one a
+        """codex, kiro-cli and opencode pick their own session id. Find the one a
         fresh launch created (by worktree and launch time) and keep it in the
         role state: that stored id is the only one a later launch will resume."""
         if (row.agent not in SELF_NAMED_AGENTS or st["session_id"] or st["launched_at"] is None
@@ -425,7 +427,7 @@ class Scheduler:
         st["kiro_lookup_at"] = now
         st["kiro_lookups"] += 1
         label = "kiro" if row.agent == "kiro-cli" else row.agent
-        lookup = self.kiro_lookup if row.agent == "kiro-cli" else self.opencode_lookup
+        lookup = {"kiro-cli": self.kiro_lookup, "codex": self.codex_lookup}.get(row.agent, self.opencode_lookup)
         found, reason = lookup(row.worktree_path, st["launched_at"])
         if found:
             st["session_id"] = found

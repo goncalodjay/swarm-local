@@ -100,7 +100,7 @@ Hay tres ideas centrales:
 Dos precisiones fundamentales:
 
 1. “Un agente activo” es una estrategia de ahorro, **no un mutex global**. Puede haber solapamiento breve entre emisor y receptor, y el specifier puede seguir hablando con la persona mientras otro rol trabaja.
-2. “Se conserva la sesión” no significa lo mismo para todos los backends. El launcher implementa reanudación para **Claude, Pi y Hermes**. Para **OpenCode, Codex, Copilot, Grok y Kiro** vuelve a iniciar una conversación nueva. El plan y los archivos de tareas sobreviven por separado.
+2. “Se conserva la sesión” no significa lo mismo para todos los backends. El launcher implementa reanudación para **Claude, Codex, Pi, Hermes, OpenCode y Kiro**. Para **Copilot y Grok** vuelve a iniciar una conversación nueva. El plan y los archivos de tareas sobreviven por separado.
 
 **Archivos de referencia:** [swarm_cli.py](../swarmforge/scripts/swarm_python/entrypoints/swarm_cli.py), [scheduler.py](../swarmforge/scripts/swarm_python/scheduler.py), [sessions.py](../swarmforge/scripts/swarm_python/sessions.py), [plan_flow.py](../swarmforge/scripts/swarm_python/plan_flow.py).
 
@@ -640,7 +640,7 @@ La función **`build_launch_command()`** adapta el comando:
 - Claude recibe `--append-system-prompt-file` y el primer mensaje; usa `--session-id` o `--resume` según corresponda.
 - Pi recibe `--session-id`, `--no-context-files`, nombre, modelo/thinking y primer mensaje.
 - OpenCode recibe `--prompt` con el contenido del archivo.
-- Codex recibe `exec -C <worktree>` y el prompt.
+- Codex abre su pantalla interactiva con `--no-daemon -C <worktree>` y el prompt; al reanudar usa `codex resume <id>`.
 - Hermes recibe `chat --in <worktree> --query-file <prompt>` en frío; su resume usa otro camino.
 - Kiro usa `chat` con el prompt como argumento.
 - Los demás tienen sus respectivos flags de instrucciones.
@@ -1276,15 +1276,16 @@ Si la persona sale del specifier, existe un camino de cleanup que pretende deten
 En [sessions.py](../swarmforge/scripts/swarm_python/sessions.py):
 
 ```python
-RESUMABLE_AGENTS = {"claude", "pi", "hermes"}
+RESUMABLE_AGENTS = {"claude", "codex", "pi", "hermes", "kiro-cli", "opencode"}
 ```
 
 - **Claude:** UUID al crear, `--resume` con ese UUID al continuar.
 - **Pi:** usa `--session-id` para crear o continuar.
 - **Hermes:** el id del swarm es un marcador; la identidad efectiva la maneja Hermes. Reanuda la última sesión limitada por `--in <worktree>`.
-- **OpenCode/Codex/Copilot/Grok/Kiro:** este launcher inicia fresh. No se debe inferir que sus productos no soporten nunca resume; simplemente **no está cableado aquí**.
+- **Codex/OpenCode/Kiro:** ellos eligen el id. El scheduler lo busca por worktree y hora de lanzamiento, lo guarda y solo reanuda ese.
+- **Copilot/Grok:** este launcher inicia fresh. No se debe inferir que sus productos no soporten nunca resume; simplemente **no está cableado aquí**.
 
-**Consecuencia para esta instalación:** specifier, coder y architect usan OpenCode, reviewer usa Codex. Ninguno de esos cuatro recupera conversación mediante `sessions.py` en la configuración actual. Sí recuperan trabajo desde plan, Git, inbox y Engram.
+**Consecuencia para esta instalación:** specifier, coder y architect usan OpenCode, reviewer usa Codex. Los cuatro recuperan la conversación de la misma feature mediante `sessions.py`; además recuperan trabajo desde plan, Git, inbox y Engram.
 
 Si tu objetivo es “que el specifier retome exactamente su conversación”, hoy la elección de backend o una mejora del adaptador es determinante.
 
@@ -2063,7 +2064,7 @@ Estos puntos no fueron corregidos: la tarea fue inspeccionar y documentar, prese
 
 ### 23.1 La promesa de resume no coincide con los backends elegidos
 
-**Verificado en código y configuración.** `sessions.py` solo reanuda Claude/Pi/Hermes; esta instalación usa OpenCode/Codex.
+**Verificado en código y configuración.** **Resuelto:** `sessions.py` ya reanuda también OpenCode, Kiro y Codex. Lo que sigue describe la situación anterior.
 
 **Impacto:** preservar `agents.json` no recupera automáticamente la conversación anterior del specifier actual.
 
@@ -2540,7 +2541,7 @@ Persona: definir intención, aprobar alcance, resolver excepciones y mergear PRs
 
 ### Prioridades razonables de mantenimiento
 
-1. Resolver la brecha de resume de OpenCode/Codex si la continuidad conversacional es requisito.
+1. ~~Resolver la brecha de resume de OpenCode/Codex.~~ Hecho.
 2. Unificar cleanup y parada del daemon para Windows/Bash, con pruebas de procesos reales controlados.
 3. Armonizar constitución y prompts con `PlanFlow`, permisos humanos y cuerpos libres.
 4. Corregir las dos pruebas de TUI que fallan en Windows.
