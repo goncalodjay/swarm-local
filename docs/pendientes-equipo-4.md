@@ -32,6 +32,16 @@ Cuando ningún equipo use Gherkin, borrar el código compartido: `acceptance_syn
 
 La skill compartida `behavior-tests` ahora ordena el testeo como el Testing Trophy: chequeos estáticos primero (tipos, linter, warnings), integración como la mayor parte, unit solo donde paga y pocos end to end para el recorrido principal. Ya aplica a los dos equipos; el reviewer del equipo de 2 además corre los chequeos estáticos antes de la suite.
 
+## Tests por riesgo, no por cantidad (2026-12-24)
+
+En el equipo de 2 ya no hay un test por cada ejemplo y edge case. Se ordenan por riesgo: los caros de romper tienen test propio, el resto comparte test o se prueba con un chequeo estático o una ejecución real. Hay un tope orientativo de unas 10 funciones de test por feature de unas 400 líneas, el reviewer solo agrega tests de alto riesgo que falten y poda los que sobran, y no se corre cobertura.
+
+Las skills `behavior-tests` y `critical-properties` y el subagente `coder` son compartidos, así que ya llegan al equipo de 4. Falta en sus prompts:
+
+1. `template/swarmforge/roles/coder.prompt`: quitar "one for every acceptance example and edge case" y el test de regresión obligatorio por cada defecto.
+2. `template/swarmforge/roles/reviewer.prompt`: quitar la cobertura y "Write every test that is missing".
+3. `template/swarmforge/constitution/articles/project.prompt`: copiar la sección Tests Prove Behavior del dúo.
+
 ## Pendiente para los dos equipos
 
 - Cuando las librerías de property testing estén probadas en proyectos reales, decidir si pasan a ser dependencias obligatorias del swarm (como engram y herdr, en `swarm_python/deps.py`).

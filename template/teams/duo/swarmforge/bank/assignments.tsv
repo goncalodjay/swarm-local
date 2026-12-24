@@ -14,12 +14,12 @@ specifier	agent	coder	for a bounded, well-specified piece of implementation that
 specifier	agent	architect	for an independent architecture or security analysis of a structural or sensitive change before you hand it off
 reviewer	skill	blast-radius	on every handoff, after reading the diff and before deciding the verdict
 reviewer	skill	principle-fix-root-causes	when you find a defect, and when you fix one
-reviewer	skill	critical-properties	in the review of every feature, after its behavior is proven: property tests for its critical properties and targeted mutation of the code behind them
-reviewer	skill	behavior-tests	when you write the missing tests and every regression test
+reviewer	skill	critical-properties	only when the slice has a Critical properties section or the diff holds a clearly high-risk rule, after the behavior is proven: property tests for its critical properties and targeted mutation of the code behind them
+reviewer	skill	behavior-tests	when you judge the feature's tests, prune them, or add one for a high-risk behavior nothing proves
 reviewer	skill	security-audit	in the security review of every feature, in the mode its SECURITY_AUDIT line names
 reviewer	skill	latest-practices	in the architecture review, for the stack the feature touches
 reviewer	skill	modern-web-guidance	whenever the work involves HTML, CSS or client-side JavaScript
 reviewer	skill	no-comments	before committing code you wrote or fixed
 reviewer	agent	comment-critic	launched by the no-comments skill
 reviewer	agent	architect	for an independent architecture or security analysis in a clean context: a large diff, a trust boundary, or a second opinion
-reviewer	agent	coder	for a bounded fix or batch of missing tests you have already diagnosed
+reviewer	agent	coder	for a bounded fix, or the few high-risk tests you have already found missing
