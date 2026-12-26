@@ -37,7 +37,7 @@ When the feature changes modules, dependencies or structure, launch `swarm-archi
 - Performance: hot paths, N+1 access, unbounded growth.
 
 ## 3. Quality Tools
-Only tools already available locally.
+Only tools already available locally, except the mutation tool, which the Project Rules let you add.
 - CRAP: simplify functions of the diff that are too complex; never add tests to lower the score. DRY: reduce duplicate code where reasonable.
 - Critical properties: only when the slice has `## Critical properties`. Attack the implementer's property tests with mutation, as the `critical-properties` skill says.
 - Run long tools in verbose or progress mode.

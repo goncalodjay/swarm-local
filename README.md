@@ -232,7 +232,7 @@ Resumen; el detalle está en [Plan de features](#plan-de-features-1).
 
 | Comando | Qué hace |
 | --- | --- |
-| `swarm-kura plan status` | Grupo actual, estado de cada feature, su PR y qué sigue. |
+| `swarm-kura plan status` | Estado de cada feature (por grupo, si el plan los usa), su PR y qué sigue. |
 | `swarm-kura plan show` · `validate` | Muestra · valida el plan. |
 | `swarm-kura plan approve` | Aprueba el plan. Solo una persona puede hacerlo: el comando se niega a correr dentro de un agente. |
 | `swarm-kura plan start <id>` | Equipo de 2 agentes: el specifier inicia el grupo de esa feature sobre la base (los siguientes arrancan solos tras mergear el actual). |
@@ -548,9 +548,9 @@ Cada subagente recibe solo el encargo que escribe quien lo lanza (feature, workt
 subagent_model claude sonnet
 ```
 
-Sin la línea, los subagentes de `claude` usan `sonnet` y los de los demás CLI heredan el modelo del rol. `subagent_model claude inherit` lo desactiva.
+Sin la línea, los subagentes de `claude` usan `sonnet` y los de los demás CLI heredan el modelo del rol. `subagent_model claude inherit` lo desactiva. Solo `claude`, `codex`, `kiro-cli` y `opencode` tienen subagentes nativos; con otro CLI el agente hace ese trabajo él mismo.
 
-**Servidores MCP.** Los agentes del swarm arrancan sin tus servidores MCP. Los permitidos se declaran en `swarmforge/mcp.json` (opcional):
+**Servidores MCP.** Donde el CLI lo permite (tabla de abajo), los agentes del swarm arrancan sin tus servidores MCP. Los permitidos se declaran en `swarmforge/mcp.json` (opcional):
 
 ```json
 {"mcpServers": {"nombre": {"command": "...", "args": []}}}
@@ -559,10 +559,13 @@ Sin la línea, los subagentes de `claude` usan `sonnet` y los de los demás CLI 
 | CLI | Qué pasa con lo que no está permitido |
 | --- | --- |
 | `claude` | Bloqueado, incluidos los conectores de claude.ai. Las definiciones permitidas salen de `mcp.json`. |
-| `codex`, `opencode` | Se desactiva cada servidor de tu configuración cuyo nombre no esté permitido. |
-| `pi` | Si hay alguno no permitido, arranca sin extensiones salvo las integradas y las de `~/.pi/agent/extensions`. |
-| `kiro-cli` | No carga tu `mcp.json`; recibe los permitidos. |
+| `codex` | Se desactiva cada servidor de tu `config.toml` (global y del proyecto) cuyo nombre no esté permitido. Los que vienen de plugins o perfiles no se bloquean. |
+| `opencode` | Se desactiva cada servidor de tu configuración (global y del proyecto) cuyo nombre no esté permitido. |
+| `pi` | Si hay alguno que bloquear, pi arranca sin soporte MCP (tampoco los permitidos) y conserva solo las extensiones integradas y las de `~/.pi/agent/extensions`. |
+| `kiro-cli` | No carga tu `mcp.json`; recibe solo los permitidos (con tu definición, si la tenés). |
 | `hermes`, `copilot`, `grok` | No se pueden bloquear: `./swarm` muestra una advertencia con los servidores. |
+
+**Dónde va el prompt del rol.** `claude`, `codex`, `kiro-cli`, `pi` y `grok` reciben la constitución y el rol como instrucciones de sistema. `opencode`, `hermes` y `copilot` los siguen recibiendo como primer mensaje, igual que `codex` cuando se ejecuta por un shim `.cmd` en Windows.
 
 ## Plan de features
 
@@ -618,7 +621,7 @@ Comandos (se ejecutan desde la raíz del proyecto o desde cualquier worktree; el
 | --- | --- |
 | `swarm-kura plan validate` | Valida el plan: errores (campos, ids duplicados, dependencias inexistentes o en ciclo, criterios vacíos, archivos faltantes, `decisions.md` con menos decisiones que `min_decisions`, secciones obligatorias ausentes o vacías en una feature) y advertencias de tamaño. |
 | `swarm-kura plan show` | Muestra el plan completo. |
-| `swarm-kura plan status` | El grupo actual y cuántas de sus features están mergeadas; por feature, estado, id, PR, líneas, worktree y defectos; y el grupo siguiente. |
+| `swarm-kura plan status` | Cada grupo con cuántas de sus features están mergeadas; por feature, estado, id, commits, PR, líneas, worktree y defectos; y el próximo grupo. Sin grupos, la lista de features y la próxima lista. |
 | `swarm-kura plan renumber` | Ordena las features por dependencias, numera sus archivos (`01-<id>.md`...) y actualiza el orden de lectura en `general.md`. Si el plan estaba aprobado, hay que re-aprobarlo. |
 | `swarm-kura plan publish <id>` | Publica (o reintenta publicar) una feature en `awaiting_merge`: sube el commit y abre el PR. Solo una persona. |
 | `swarm-kura plan sync` | Revisa ahora mismo si hay PR mergeados, sincroniza y despacha la siguiente feature. Solo una persona. |

@@ -92,6 +92,10 @@ def main() -> int:
     parser.add_argument("--timeout", type=int, default=600, help="seconds for the whole run")
     parser.add_argument("--project", default=".", help="project root")
     args = parser.parse_args()
+    # A killed run must still stop mutmut and remove the copy.
+    for name in ("SIGTERM", "SIGHUP"):
+        if hasattr(signal, name):
+            signal.signal(getattr(signal, name), lambda number, frame: sys.exit(128 + number))
     project = Path(args.project).resolve()
 
     files, patterns = [], []
@@ -121,7 +125,8 @@ def main() -> int:
     checked = [status for _, status in results if status != "not checked"]
     if not checked or (code not in (0, None)):
         print("\n".join(log.splitlines()[-30:]), file=sys.stderr)
-        print("mutation did not run: no mutant of the targets was checked", file=sys.stderr)
+        print("mutation did not run: no mutant of the targets was checked"
+              + (f" within the {args.timeout}s time limit" if code is None else ""), file=sys.stderr)
         return 2
 
     killed = sum(status in KILLED for status in checked)

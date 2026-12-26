@@ -4,8 +4,8 @@ Engram is the shared memory of every agent, subagents included. Memory does not 
 
 ## Using It
 - `engram` is required. Pass `--project "$ENGRAM_PROJECT"` (exported at launch, the same for every role and worktree) on every call: without it a save is orphaned and a search mixes every project. Never pass another value.
-- At the start of a task, `engram search "<terms>" --project "$ENGRAM_PROJECT"` before exploring the repository or asking the user. Results are previews: open the observation (or `engram timeline <id>`) before relying on one. `engram context` shows recent activity; an empty result proves nothing.
-- A new project has no memory yet. The specifier creates it, once, after the first spec is approved: `engram save "Project overview" "<what/why/stack/conventions>" --type architecture --topic architecture/overview`. The others proceed without it.
+- At the start of a task, `engram search "<terms>" --project "$ENGRAM_PROJECT"` before exploring the repository or asking the user. Results are previews: open the observation (or `engram timeline <id> --project "$ENGRAM_PROJECT"`) before relying on one. `engram context --project "$ENGRAM_PROJECT"` shows recent activity; an empty result proves nothing.
+- A new project has no memory yet. The specifier creates it, once, after the first spec is approved: `engram save "Project overview" "<what/why/stack/conventions>" --type architecture --topic architecture/overview --project "$ENGRAM_PROJECT"`. The others proceed without it.
 
 ## Saving (mandatory after significant work)
 - Save immediately after: a completed bug fix, an architecture/design decision, a non-obvious discovery, a configuration change, a new convention, or a durable user constraint.
