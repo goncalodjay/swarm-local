@@ -79,6 +79,12 @@ class ChangeTests(unittest.TestCase):
         self.assertEqual(self.row(text, "coder"), CONF.splitlines()[2])  # untouched
         self.assertTrue(list((self.root / "swarmforge").glob("swarmforge.conf.bak.*")))
 
+    def test_a_change_keeps_the_subagent_model_lines(self):
+        self.conf.write_text(CONF + "subagent_model claude haiku\n", encoding="utf-8")
+        code, _, text = self.run_change("coder", "--model", "opus", "-y")
+        self.assertEqual(code, 0)
+        self.assertTrue(text.endswith("\nsubagent_model claude haiku\n"))
+
     def test_switch_every_claude_role_to_codex_keeps_auto_approve(self):
         code, _, text = self.run_change("--from-agent", "claude", "--agent", "codex", "--model", "gpt-5.6-luna", "-y")
         self.assertEqual(code, 0)

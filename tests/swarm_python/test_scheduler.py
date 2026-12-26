@@ -24,7 +24,7 @@ from swarm_python import agent_state, scheduler as sched  # noqa: E402
 from swarm_python.config import RoleRow  # noqa: E402
 from swarm_python.env import shell_quote  # noqa: E402
 from swarm_python.entrypoints import handoffd  # noqa: E402
-from swarm_python.launch import CODEX_TERM_TRAP, HELPER_NAMES, build_launch_command, to_msys_path  # noqa: E402
+from swarm_python.launch import CODEX_TERM_TRAP, HELPER_NAMES, START_PROMPT, build_launch_command, to_msys_path  # noqa: E402
 from swarm_python.paths import build_context  # noqa: E402
 from swarm_python.sessions import (  # noqa: E402
     RESUME_PROMPT, SessionPlan, claude_session_saved,
@@ -1080,6 +1080,14 @@ class LaunchCommandTest(unittest.TestCase):
         which = mock.patch("swarm_python.launch.shutil.which", side_effect=lambda a: f"/usr/bin/{a}")
         which.start()
         self.addCleanup(which.stop)
+        # The MCP servers to block are read from the home: never the real one.
+        self.home = root / "home"
+        env = mock.patch.dict(os.environ, {"HOME": str(self.home), "USERPROFILE": str(self.home),
+                                           "XDG_CONFIG_HOME": str(self.home / ".config"),
+                                           "CODEX_HOME": str(self.home / ".codex"),
+                                           "PI_CODING_AGENT_DIR": str(self.home / ".pi" / "agent")})
+        env.start()
+        self.addCleanup(env.stop)
 
     def tearDown(self):
         self.tmp.cleanup()
@@ -1099,11 +1107,14 @@ class LaunchCommandTest(unittest.TestCase):
     def test_claude_creates_then_resumes_by_id(self):
         fresh = self.command("claude", SessionPlan("u-1", resume=False))
         self.assertIn("--session-id u-1 ", fresh)
-        self.assertIn('"$(<', fresh)
+        # The role prompt goes once, in the system prompt.
+        self.assertNotIn('"$(<', fresh)
+        self.assertIn("--append-system-prompt-file ", fresh)
+        self.assertIn(shell_quote(START_PROMPT), fresh)
         resumed = self.command("claude", SessionPlan("u-1", resume=True))
         self.assertIn("--resume u-1 ", resumed)
         self.assertIn(RESUME_PROMPT, resumed)
-        self.assertNotIn('"$(<', resumed)
+        self.assertNotIn(shell_quote(START_PROMPT), resumed)
 
     def test_codex_opens_its_tui_trusted_and_resumes_the_recorded_session(self):
         fresh = self.command("codex", SessionPlan("", resume=False))
@@ -1112,11 +1123,12 @@ class LaunchCommandTest(unittest.TestCase):
             self.assertNotIn(" exec ", cmd)
             self.assertIn("--no-daemon ", cmd)
             self.assertIn('={trust_level="trusted"}', cmd)
-        self.assertIn('"$(<', fresh)
+            self.assertIn('-c "developer_instructions=$(<', cmd)
+            self.assertEqual(cmd.count('$(<'), 1)
+        self.assertIn(shell_quote(START_PROMPT), fresh)
         self.assertNotIn(" resume ", fresh)
         self.assertIn("/usr/bin/codex resume ", resumed)
         self.assertIn(f"u-3 {shell_quote(RESUME_PROMPT)}", resumed)
-        self.assertNotIn('"$(<', resumed)
         unrecorded = self.command("codex", SessionPlan("", resume=True))
         self.assertNotIn(" resume ", unrecorded)
 
@@ -1196,11 +1208,11 @@ class LaunchCommandTest(unittest.TestCase):
         self.assertIn(f":$PATH:{shell_quote(root)} &&", cmd)
 
     def test_prompt_is_read_with_bash_builtin_not_cat(self):
-        for agent in ["claude", "codex", "copilot", "grok", "opencode", "kiro-cli"]:
+        for agent in ["codex", "copilot", "grok", "opencode"]:
             with mock.patch("swarm_python.launch.shutil.which", return_value=f"/usr/bin/{agent}"):
                 cmd = self.command(agent, SessionPlan("u-1", resume=False))
             self.assertNotIn("$(cat", cmd, agent)
-            self.assertIn('"$(<', cmd, agent)
+            self.assertIn('$(<', cmd, agent)
 
     def test_cmd_shim_agents_get_a_short_pointer_instead_of_the_inline_prompt(self):
         # A .cmd/.bat shim runs through cmd.exe, which rejects command lines over
@@ -1284,11 +1296,13 @@ class LaunchCommandTest(unittest.TestCase):
             self.assertIn('--prompt "$(<', cmd, native)
 
     def test_fresh_launch_fails_loudly_on_empty_prompt(self):
-        fresh = self.command("codex", SessionPlan("u-1", resume=False))
+        fresh = self.command("opencode", SessionPlan("u-1", resume=False))
         self.assertIn("if [ ! -s ", fresh)
         self.assertIn("exit 1", fresh)
-        resumed = self.command("codex", SessionPlan("u-1", resume=True))
+        resumed = self.command("opencode", SessionPlan("u-1", resume=True))
         self.assertNotIn("if [ ! -s ", resumed)
+        # codex reads the file again on a resume, so it is checked again.
+        self.assertIn("if [ ! -s ", self.command("codex", SessionPlan("u-1", resume=True)))
 
     def test_no_plan_keeps_the_old_command(self):
         cmd = self.command("claude", None)
@@ -1302,11 +1316,21 @@ class LaunchCommandTest(unittest.TestCase):
                       workspace_id="w2", pane_id="w2:p1")
         return build_launch_command(self.ctx, 1, row, plan)
 
-    def test_kiro_fresh_launch_is_unchanged(self):
+    def test_kiro_runs_the_role_as_an_agent_on_fresh_and_resumed_launches(self):
+        (self.root / "swarmforge").mkdir()
+        (self.root / "swarmforge" / "mcp.json").write_text(
+            '{"mcpServers": {"docs": {"command": "docs-server"}}}', encoding="utf-8")
         cmd = self.kiro_command(SessionPlan("", resume=False))
-        self.assertIn(" chat --model claude-sonnet-5.5 --trust-all-tools ", cmd)
-        self.assertIn('"$(<', cmd)
+        self.assertIn(" chat --agent swarm-role-coder --model claude-sonnet-5.5 --trust-all-tools ", cmd)
+        self.assertNotIn('"$(<', cmd)
         self.assertNotIn("--resume-id", cmd)
+        resumed = self.kiro_command(SessionPlan("k-1", resume=True))
+        self.assertIn(" chat --resume-id k-1 --agent swarm-role-coder ", resumed)
+        # It survives the bank, which cleans the swarm's own subagent files.
+        agent = json.loads((self.root / ".kiro" / "agents" / "swarm-role-coder.json").read_text(encoding="utf-8"))
+        self.assertEqual(agent["prompt"], f"file://{(self.ctx.prompts_dir / 'coder.md').as_posix()}")
+        self.assertFalse(agent["includeMcpJson"])
+        self.assertEqual(agent["mcpServers"], {"docs": {"command": "docs-server"}})
 
     def test_kiro_resume_continues_the_stored_session_and_keeps_trust_and_model(self):
         cmd = self.kiro_command(SessionPlan("sess_abc", resume=True))
@@ -1314,14 +1338,14 @@ class LaunchCommandTest(unittest.TestCase):
         self.assertIn("--trust-all-tools", cmd)
         self.assertIn("--model claude-sonnet-5.5", cmd)
         self.assertIn(RESUME_PROMPT, cmd)
-        self.assertNotIn('"$(<', cmd)
-        self.assertNotIn("if [ ! -s ", cmd)
+        # The agent file points at the prompt, so it is checked again.
+        self.assertIn("if [ ! -s ", cmd)
 
     def test_kiro_resume_without_a_stored_id_starts_fresh(self):
         cmd = self.kiro_command(SessionPlan("", resume=True))
         self.assertNotIn("--resume-id", cmd)
         self.assertNotIn(RESUME_PROMPT, cmd)
-        self.assertIn('"$(<', cmd)
+        self.assertIn(shell_quote(START_PROMPT), cmd)
         self.assertIn("--trust-all-tools", cmd)
 
     def test_kiro_plan_resumes_only_a_stored_id_of_the_same_task(self):

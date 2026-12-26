@@ -77,9 +77,10 @@ def install_native_skills(role_worktree: Path, agent: str, skills):
         (copy / MARKER).write_text("", encoding="utf-8")
 
 
-def render_agent(agent: str, name: str, source: Path) -> str:
+def render_agent(agent: str, name: str, source: Path, model: str = "") -> str:
     """A bank subagent in the format of the `agent` CLI. The bank file has a
-    `description`, an optional `readonly: true` and the instructions."""
+    `description`, an optional `readonly: true` and the instructions. Without
+    `model` it inherits the role's."""
     _, header, body = source.read_text(encoding="utf-8").split("---\n", 2)
     meta = dict(line.split(":", 1) for line in header.splitlines() if ":" in line)
     description = json.dumps(meta["description"].strip(), ensure_ascii=False)
@@ -87,7 +88,8 @@ def render_agent(agent: str, name: str, source: Path) -> str:
     full_name = PREFIX + name
     if agent == "codex":
         # Codex has no per-agent sandbox: read-only is only the instructions.
-        return (f"# {MARKER}\nname = \"{full_name}\"\ndescription = {description}\n"
+        model_line = f"model = {json.dumps(model, ensure_ascii=False)}\n" if model else ""
+        return (f"# {MARKER}\nname = \"{full_name}\"\ndescription = {description}\n{model_line}"
                 f"developer_instructions = {json.dumps(body.strip(), ensure_ascii=False)}\n")
     if agent == "kiro-cli":
         # kiro-cli 2.x reads JSON only, which has no comments for the marker.
@@ -96,6 +98,8 @@ def render_agent(agent: str, name: str, source: Path) -> str:
         config["tools"] = ["read", "grep", "glob"] if readonly else ["*"]
         if readonly:
             config["allowedTools"] = config["tools"]
+        if model:
+            config["model"] = model
         return json.dumps(config, ensure_ascii=False, indent=2) + "\n"
     lines = [f"# {MARKER}", f"description: {description}"]
     if agent == "opencode":
@@ -108,10 +112,12 @@ def render_agent(agent: str, name: str, source: Path) -> str:
         lines.insert(1, f"name: {full_name}")
         if readonly:
             lines.append("tools: Read, Grep, Glob")
+    if model:
+        lines.append(f"model: {model}")
     return "---\n" + "\n".join(lines) + "\n---\n" + body
 
 
-def install_native_agents(role_worktree: Path, agent: str, agents):
+def install_native_agents(role_worktree: Path, agent: str, agents, model: str = ""):
     """Replace the swarm's subagent files in the agent CLI's folder."""
     if agent not in NATIVE_AGENT_DIRS:
         return
@@ -125,16 +131,16 @@ def install_native_agents(role_worktree: Path, agent: str, agents):
         if copy.exists():
             continue  # the project's own file: leave it alone
         target.mkdir(parents=True, exist_ok=True)
-        copy.write_text(render_agent(agent, name, source), encoding="utf-8")
+        copy.write_text(render_agent(agent, name, source, model), encoding="utf-8")
 
 
-def load_role(bank_dir: Path, role_worktree: Path, role: str, agent: str) -> str:
+def load_role(bank_dir: Path, role_worktree: Path, role: str, agent: str, model: str = "") -> str:
     """Install what `role` is assigned and return its prompt section ("" when
     it has nothing)."""
     skills = role_entries(bank_dir, role, "skill")
     agents = role_entries(bank_dir, role, "agent")
     install_native_skills(role_worktree, agent, skills)
-    install_native_agents(role_worktree, agent, agents)
+    install_native_agents(role_worktree, agent, agents, model)
     sections = []
     if skills:
         sections.append("\n".join([
