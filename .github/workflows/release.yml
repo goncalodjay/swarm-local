@@ -10,6 +10,11 @@ on:
   push:
     tags:
       - 'v*'
+  # A change to this workflow builds every platform, without publishing.
+  pull_request:
+    paths:
+      - .github/workflows/release.yml
+      - tui/build.ts
 
 permissions:
   contents: write
@@ -40,7 +45,9 @@ jobs:
         include:
           - { os: ubuntu-latest, triple: linux-x64 }
           - { os: ubuntu-24.04-arm, triple: linux-arm64 }
-          - { os: macos-15, triple: darwin-arm64 }
+          # Cross-built on Intel: jobs for GitHub's Apple Silicon runners wait
+          # in the queue until they are cancelled, and that blocks the release.
+          - { os: macos-15-intel, triple: darwin-arm64, install: '--os darwin --cpu arm64', target: bun-darwin-arm64 }
           - { os: macos-15-intel, triple: darwin-x64 }
           - { os: windows-latest, triple: windows-x64 }
     steps:
@@ -51,9 +58,16 @@ jobs:
       - name: Build TUI
         working-directory: tui
         shell: bash
+        env:
+          SWARM_TUI_TARGET: ${{ matrix.target }}
         run: |
-          bun install
+          bun install ${{ matrix.install }}
           bun run build
+      - name: Check the cross-built binary
+        if: matrix.target
+        run: |
+          file tui/dist/swarm-tui | grep arm64
+          codesign --verify --strict --verbose=2 tui/dist/swarm-tui
       - name: Stage binary
         shell: bash
         run: |
@@ -72,6 +86,7 @@ jobs:
   publish:
     name: bundle + release
     needs: [toolchain, tui]
+    if: github.event_name == 'push'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
