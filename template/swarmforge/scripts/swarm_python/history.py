@@ -37,7 +37,12 @@ SUMMARY_EXAMPLE = """\
 ## Pendientes
 - Ninguno."""
 
-_BOILERPLATE = re.compile(r"^(Re-read your role and constitution\.|merge_and_process \S+ \S+)\s*$")
+_BOILERPLATE = re.compile(
+    r"^(Re-read your role and constitution\.|merge_and_process \S+ \S+|work_in .+ \S+)\s*$")
+
+BACKLOG_FILE = "backlog.md"
+BACKLOG_HEADINGS = ("pendientes", "open items", "pending")
+_NOTHING = frozenset({"ninguno", "ninguna", "none", "nada", "n/a"})
 
 
 def history_dir(state_dir) -> Path:
@@ -87,6 +92,40 @@ def _slug(text, fallback):
     return slug[:60] or fallback
 
 
+def open_items(body):
+    """The items of the pending sections of a handoff body."""
+    out = []
+    for name, lines in sections(clean_body(body)).items():
+        if name not in BACKLOG_HEADINGS:
+            continue
+        for line in lines:
+            item = re.sub(r"^\s*([-*]|\d+[.)])\s+", "", line).strip()
+            if item and item.rstrip(". ").lower() not in _NOTHING and item not in out:
+                out.append(item)
+    return out
+
+
+def add_to_backlog(state_dir, task, body):
+    """Append the handoff's open items under `## <task>`, once each; the rest
+    of the file is kept as it is."""
+    items = open_items(body)
+    if not items:
+        return
+    path = Path(state_dir) / BACKLOG_FILE
+    lines = path.read_text(encoding="utf-8").splitlines() if path.is_file() else ["# Backlog"]
+    heading = f"## {task or 'general'}"
+    if heading not in lines:
+        lines += ["", heading]
+    start = lines.index(heading) + 1
+    end = next((i for i in range(start, len(lines)) if lines[i].startswith("## ")), len(lines))
+    while end > start and not lines[end - 1].strip():
+        end -= 1
+    new = [f"- {item}" for item in items if f"- {item}" not in lines[start:end]]
+    if new:
+        lines[end:end] = new
+        path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
 def record(state_dir, sender, headers, recipients, body, at=None):
     """Append one delivered handoff to the history. Returns the entry."""
     at = at or now_iso()
@@ -101,6 +140,12 @@ def record(state_dir, sender, headers, recipients, body, at=None):
         "message": headers.get("message", ""),
         "body": clean_body(body),
     }
+    if headers.get("defects"):
+        entry["defects"] = headers["defects"]
+    try:
+        add_to_backlog(state_dir, entry["task"], entry["body"])
+    except (OSError, ValueError):
+        pass
     base = history_dir(state_dir)
     base.mkdir(parents=True, exist_ok=True)
     with (base / HISTORY_FILE).open("a", encoding="utf-8") as f:
@@ -110,7 +155,8 @@ def record(state_dir, sender, headers, recipients, body, at=None):
     number = len(list(folder.glob("*.md"))) + 1
     name = f"{number:03d}-{_slug(sender, 'swarm')}-to-{_slug('-'.join(recipients), 'all')}.md"
     title = entry["task"] or entry["message"] or entry["type"]
-    meta = [f"- {k}: {entry[k]}" for k in ("at", "type", "commit", "verdict") if entry[k]]
+    meta = [f"- {k}: {entry[k]}" for k in ("at", "type", "commit", "verdict", "defects")
+            if entry.get(k)]
     (folder / name).write_text(
         f"# {sender} → {', '.join(recipients)}: {title}\n\n" + "\n".join(meta)
         + "\n\n" + (entry["body"] or entry["message"] or "(sin texto)") + "\n",

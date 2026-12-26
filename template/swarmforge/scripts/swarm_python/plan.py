@@ -28,10 +28,14 @@ import time
 import uuid
 from pathlib import Path
 
+from . import team
+from . import worktree_ops
+
 PLAN_STATUSES = ("draft", "approved", "done")
 FEATURE_STATUSES = ("pending", "coding", "review", "arch", "awaiting_merge", "merged")
 # A feature in one of these statuses is between "handed to the coder" and
-# "merged"; at most one feature may be in this state at any time.
+# "merged"; at most one GROUP of features may be in this state at any time (a
+# feature without a `group` is a group of one; only the duo runs siblings at once).
 IN_PROGRESS = ("coding", "review", "arch", "awaiting_merge")
 
 # Legal feature status moves. The swarm drives most of them from handoffs;
@@ -52,12 +56,12 @@ RUNTIME_FEATURE_FIELDS = (
     "status", "review_rounds", "escalated", "metrics", "base_commit",
     # Publish / merge lifecycle (written by plan_flow, never by the specifier).
     "final_commit", "pr_url", "published_at", "merge_commit", "synced_at", "report",
-    "pr_closed_at", "pub_branch", "merge_source", "defer_noted_at",
+    "pr_closed_at", "pub_branch", "merge_source", "defer_noted_at", "worktree", "defects",
 )
 # Runtime fields that hold a plain string.
 STRING_RUNTIME_FIELDS = (
     "final_commit", "pr_url", "published_at", "merge_commit", "synced_at", "report",
-    "pr_closed_at", "pub_branch", "merge_source", "defer_noted_at",
+    "pr_closed_at", "pub_branch", "merge_source", "defer_noted_at", "worktree",
 )
 # Plan-level delivery settings. They decide HOW finished work is delivered, not
 # WHAT is built, so editing them never invalidates the approval (see content_hash).
@@ -69,6 +73,9 @@ DEFAULT_MAX_REVIEW_ROUNDS = 3
 # Per feature: how the architect reviews security. The first is the default.
 SECURITY_AUDIT_MODES = ("focused", "full")
 FULL_AUDIT_ARTIFACTS = ("REPORT.md", "findings.json")
+
+MAX_GROUP = 3
+WAVE_NAMES = tuple(f"wave-{n}" for n in range(1, MAX_GROUP + 1))
 
 LINE_GUIDE = 400
 # Warn only when clearly beyond the guide, so ~400 does not become a limit.
@@ -495,6 +502,138 @@ def _find_cycle(features):
     return None
 
 
+# --- groups ---------------------------------------------------------------
+
+def group_of(feature):
+    group = feature.get("group") if isinstance(feature, dict) else None
+    return group if isinstance(group, str) else ""
+
+
+def group_units(plan):
+    """The features as consecutive units: the members of a group together, a
+    feature without a group alone."""
+    units = []
+    for f in _features(plan):
+        if units and group_of(f) and group_of(units[-1][0]) == group_of(f):
+            units[-1].append(f)
+        else:
+            units.append([f])
+    return units
+
+
+def group_members(plan, feature):
+    group = group_of(feature)
+    if not group:
+        return [feature]
+    return [f for f in _features(plan) if group_of(f) == group]
+
+
+def has_groups(plan):
+    return any(group_of(f) for f in _features(plan))
+
+
+def known_team(plan_dir, configured=False):
+    """team.DUO / team.QUAD of the project owning the plan, or None when it
+    cannot be told. roles.tsv is the running team; `configured` asks
+    swarmforge.conf first (validation, when the swarm may be stopped)."""
+    root = _project_root(plan_dir)
+    sources = [
+        lambda: list(worktree_ops.roles_from_tsv(root / ".swarmforge" / "roles.tsv")),
+        lambda: team.conf_roles(root / "swarmforge" / "swarmforge.conf"),
+    ]
+    if configured:
+        sources.reverse()
+    for source in sources:
+        roles = source()
+        if roles:
+            return team.team_of(roles)
+    return None
+
+
+def blocking_features(plan, feature, parallel):
+    """Ids of the features in progress that keep `feature` from being in
+    progress too. `parallel` (the duo) lets the siblings of its group through."""
+    group = group_of(feature)
+    return [f.get("id") for f in in_progress_features(plan)
+            if f.get("id") != feature.get("id") and not (parallel and group and group_of(f) == group)]
+
+
+def _norm_pattern(pattern):
+    pattern = pattern.replace("\\", "/")
+    while pattern.startswith("./"):
+        pattern = pattern[2:]
+    return pattern.rstrip("/")
+
+
+def patterns_overlap(left, right):
+    """Conservative: True when the two allowed_paths entries may name a same file."""
+    a, b = _norm_pattern(left), _norm_pattern(right)
+    prefix_a, prefix_b = re.split(r"[*?]", a, maxsplit=1)[0], re.split(r"[*?]", b, maxsplit=1)[0]
+    glob_a, glob_b = prefix_a != a, prefix_b != b
+    if glob_a and glob_b:
+        return prefix_a.startswith(prefix_b) or prefix_b.startswith(prefix_a)
+    if not glob_a and not glob_b:
+        return a == b or a.startswith(b + "/") or b.startswith(a + "/")
+    glob, prefix, literal = (a, prefix_a, b) if glob_a else (b, prefix_b, a)
+    return bool(_glob_regex(glob).fullmatch(literal)) or prefix.startswith(literal + "/")
+
+
+def _all_dependencies(by_id, feature_id):
+    seen, todo = set(), [feature_id]
+    while todo:
+        for dep in _valid_deps(by_id.get(todo.pop()) or {}) or []:
+            if dep not in seen:
+                seen.add(dep)
+                todo.append(dep)
+    return seen
+
+
+def group_errors(features):
+    errors = []
+    features = [f for f in features if isinstance(f, dict) and isinstance(f.get("id"), str)]
+    by_id = {f["id"]: f for f in features}
+    positions = {}
+    for i, f in enumerate(features):
+        if "group" not in f:
+            continue
+        group = f["group"]
+        if not isinstance(group, str) or not ID_RE.fullmatch(group):
+            errors.append(f"Feature {f['id']} field 'group' must be a slug of lowercase letters, "
+                          "digits and hyphens.")
+            continue
+        positions.setdefault(group, []).append(i)
+    for group, where in positions.items():
+        members = [features[i] for i in where]
+        names = ", ".join(f["id"] for f in members)
+        if len(members) > MAX_GROUP:
+            errors.append(f"Group '{group}' has {len(members)} features ({names}); at most {MAX_GROUP}.")
+        if where[-1] - where[0] != len(where) - 1:
+            errors.append(f"Group '{group}' must list its features next to each other ({names}).")
+        if len(members) < 2:
+            continue
+        paths = {}
+        for f in members:
+            deps = _all_dependencies(by_id, f["id"])
+            for other in members:
+                if other["id"] != f["id"] and other["id"] in deps:
+                    errors.append(f"Features {f['id']} and {other['id']} are both in group '{group}', "
+                                  f"but {f['id']} depends on {other['id']}.")
+            allowed = f.get("allowed_paths")
+            if isinstance(allowed, list) and allowed and all(isinstance(p, str) for p in allowed):
+                paths[f["id"]] = allowed
+            else:
+                errors.append(f"Feature {f['id']} is in group '{group}' and needs non-empty 'allowed_paths'.")
+        ids = list(paths)
+        for i, left in enumerate(ids):
+            for right in ids[i + 1:]:
+                clash = next(((a, b) for a in paths[left] for b in paths[right]
+                              if patterns_overlap(a, b)), None)
+                if clash:
+                    errors.append(f"Features {left} and {right} of group '{group}' have overlapping "
+                                  f"allowed_paths: '{clash[0]}' and '{clash[1]}'.")
+    return errors
+
+
 def validate(plan, plan_dir, interview=True):
     """Return (errors, warnings). Only errors block approval.
 
@@ -565,8 +704,9 @@ def validate(plan, plan_dir, interview=True):
         for text_field in STRING_RUNTIME_FIELDS:
             if text_field in f and not isinstance(f[text_field], str):
                 errors.append(f"Feature {label} field '{text_field}' must be a string.")
-        if "metrics" in f and not isinstance(f["metrics"], dict):
-            errors.append(f"Feature {label} field 'metrics' must be an object.")
+        for object_field in ("metrics", "defects"):
+            if object_field in f and not isinstance(f[object_field], dict):
+                errors.append(f"Feature {label} field '{object_field}' must be an object.")
         if "status" in f and f["status"] not in FEATURE_STATUSES:
             errors.append(
                 f"Feature {label} has invalid status '{f['status']}'; "
@@ -629,6 +769,13 @@ def validate(plan, plan_dir, interview=True):
         errors.append("Dependency cycle: " + " -> ".join(cycle) + ".")
     elif interview:
         errors.extend(order_errors(features))
+    errors.extend(group_errors(features))
+    if interview and known_team(plan_dir, configured=True) == team.QUAD:
+        parallel = sorted({group_of(u[0]) for u in group_units({"features": features}) if len(u) > 1})
+        if parallel:
+            errors.append(
+                f"Group(s) {', '.join(parallel)} have 2 or more features: only the two-agent team "
+                "builds features in parallel. Remove 'group' from the plan for this team.")
 
     general = plan.get("general_file")
     if isinstance(general, str) and general:
@@ -894,13 +1041,12 @@ def unmerged_dependencies(plan, feature):
     return out
 
 
-def next_ready_feature(plan):
-    """First pending feature whose dependencies are all merged, provided no
-    other feature is in progress (features are strictly sequential)."""
-    if in_progress_features(plan):
-        return None
+def next_ready_feature(plan, parallel=False):
+    """First pending feature whose dependencies are all merged and that no
+    feature in progress blocks (see blocking_features)."""
     for f in _features(plan):
-        if f.get("status") == "pending" and not unmerged_dependencies(plan, f):
+        if (f.get("status") == "pending" and not unmerged_dependencies(plan, f)
+                and not blocking_features(plan, f, parallel)):
             return f
     return None
 
@@ -1122,12 +1268,12 @@ def approval_errors(plan_dir):
 
 # --- mutations ------------------------------------------------------------
 
-def _check_transition(plan, feature, target):
+def _check_transition(plan, feature, target, parallel=False):
     current = feature.get("status")
     if target not in TRANSITIONS.get(current, frozenset()):
         raise TransitionError(feature.get("id"), current, target, "not an allowed move")
     if target in IN_PROGRESS:
-        busy = [f.get("id") for f in in_progress_features(plan) if f is not feature]
+        busy = blocking_features(plan, feature, parallel)
         if busy:
             raise TransitionError(
                 feature.get("id"), current, target,
@@ -1140,6 +1286,7 @@ def reset_runtime_counters(feature):
     feature["review_rounds"] = 0
     feature["escalated"] = False
     feature.pop("metrics", None)
+    feature.pop("defects", None)
     # A reopened (or freshly reserved) feature has no PR, final commit or sync yet.
     for name in STRING_RUNTIME_FIELDS:
         feature.pop(name, None)
@@ -1153,11 +1300,14 @@ def _set_status_unlocked(plan_dir, feature_id, status, force=False):
     if feature is None:
         raise PlanError(f"Unknown feature '{feature_id}'.")
     if not force:
-        _check_transition(plan, feature, status)
+        _check_transition(plan, feature, status, known_team(plan_dir) == team.DUO)
     if feature.get("status") == "awaiting_merge" and status == "coding":
         # The human reopened a finished feature: a fresh review cycle starts.
         # (arch -> coding is architect rework and keeps the lifetime counter.)
+        wave = feature.get("worktree")
         reset_runtime_counters(feature)
+        if wave:
+            feature["worktree"] = wave
     feature["status"] = status
     save(plan_dir, plan)
     return plan
@@ -1194,25 +1344,37 @@ def restore_feature(plan_dir, feature_id, snapshot):
         raise PlanError(f"Unknown feature '{feature_id}'.")
 
 
-def reserve_feature(plan_dir, task, base_commit=None):
-    """Under one lock: re-run the specifier -> coder gate, then mark the
-    feature `coding` and record the commit the work starts from. Returns
-    (errors, snapshot); empty errors means reserved and `snapshot` is the
-    feature as it was, for rollback."""
+def reserve_features(plan_dir, tasks, base_commit=None, parallel=None, worktrees=None):
+    """Under one lock: re-run the gate for every task, then mark them all
+    `coding` with the commit the work starts from (and their wave worktree),
+    or none of them. Returns (errors, snapshots by task)."""
     with plan_lock(plan_dir):
-        errors = check_specifier_to_coder(plan_dir, task)
+        errors = []
+        for task in tasks:
+            errors += [e for e in check_specifier_to_coder(plan_dir, task, parallel) if e not in errors]
         if errors:
-            return errors, None
-        snapshot = snapshot_feature(plan_dir, task)
-        plan = _set_status_unlocked(plan_dir, task, "coding")
-        # A new feature starts with a clean review state and no stale base.
-        feature = feature_by_id(plan, task)
-        reset_runtime_counters(feature)
-        feature.pop("base_commit", None)
-        if base_commit:
-            feature["base_commit"] = base_commit
+            return errors, {}
+        plan = load(plan_dir)
+        snapshots = {}
+        for task in tasks:
+            feature = feature_by_id(plan, task)
+            snapshots[task] = copy.deepcopy(feature)
+            feature["status"] = "coding"
+            # A new feature starts with a clean review state and no stale base.
+            reset_runtime_counters(feature)
+            feature.pop("base_commit", None)
+            if base_commit:
+                feature["base_commit"] = base_commit
+            if worktrees and task in worktrees:
+                feature["worktree"] = worktrees[task]
         save(plan_dir, plan)
-    return [], snapshot
+    return [], snapshots
+
+
+def reserve_feature(plan_dir, task, base_commit=None):
+    """reserve_features for one task: (errors, the feature as it was)."""
+    errors, snapshots = reserve_features(plan_dir, [task], base_commit)
+    return errors, snapshots.get(task)
 
 
 def reopen_feature(plan_dir, feature_id):
@@ -1228,7 +1390,7 @@ def reopen_feature(plan_dir, feature_id):
         feature = feature_by_id(plan, feature_id)
         if feature is None:
             raise PlanError(f"Unknown feature '{feature_id}'.")
-        busy = [f.get("id") for f in in_progress_features(plan) if f.get("id") != feature_id]
+        busy = blocking_features(plan, feature, known_team(plan_dir) == team.DUO)
         if busy:
             raise PlanError(
                 f"Feature '{busy[0]}' is still in progress and features are sequential, "
@@ -1276,7 +1438,8 @@ class HandoffTransition:
         self.skipped = skipped
 
 
-def apply_handoff_transition(plan_dir, sender, recipients, task, verdict=None, metrics=None):
+def apply_handoff_transition(plan_dir, sender, recipients, task, verdict=None, metrics=None,
+                             defects=None):
     """Move the feature named by `task` for a validated handoff, under the plan
     lock. Returns None when the task is not a feature of the active plan
     (legacy work: no transition, no rejection). A feature whose status is not
@@ -1311,6 +1474,11 @@ def apply_handoff_transition(plan_dir, sender, recipients, task, verdict=None, m
                 feature["metrics"] = metrics
             else:
                 feature.pop("metrics", None)
+        if sender == "reviewer" and defects:
+            total = dict(feature.get("defects") or {})
+            for kind, count in defects.items():
+                total[kind] = total.get(kind, 0) + count
+            feature["defects"] = total
         feature["status"] = dst
         save(plan_dir, plan)
     return HandoffTransition(snapshot=snapshot, escalated=escalated)
@@ -1430,6 +1598,12 @@ LOCKFILES = frozenset({
 })
 
 
+DATA_SUFFIXES = (
+    ".json", ".jsonl", ".ndjson", ".toml", ".yaml", ".yml", ".csv", ".tsv", ".sql.gz",
+    ".txt", ".xml", ".svg",
+)
+
+
 def is_non_production(path):
     """Tests, lockfiles and docs markdown do not count as production lines."""
     parts = path.replace("\\", "/").split("/")
@@ -1498,7 +1672,7 @@ def compute_metrics(base, commit, allowed_globs, cwd=None):
             continue
         added, removed, path = parts
         files.append(path)
-        if is_non_production(path):
+        if is_non_production(path) or path.lower().endswith(DATA_SUFFIXES):
             continue
         if added.isdigit() and removed.isdigit():  # binary files show "-"
             prod_lines += int(added) + int(removed)
@@ -1746,7 +1920,7 @@ def approve(plan_dir, now_iso):
 
 # --- handoff gate ---------------------------------------------------------
 
-def check_specifier_to_coder(plan_dir, task):
+def check_specifier_to_coder(plan_dir, task, parallel=None):
     """Agent-facing errors for a specifier -> coder git_handoff (empty = ok)."""
     if not exists(plan_dir):
         return [
@@ -1786,7 +1960,9 @@ def check_specifier_to_coder(plan_dir, task):
     unmerged = unmerged_dependencies(plan, feature)
     if unmerged:
         errors.append(f"Feature '{task}' depends on features that are not merged yet: {', '.join(unmerged)}.")
-    busy = [f.get("id") for f in in_progress_features(plan) if f.get("id") != task]
+    if parallel is None:
+        parallel = known_team(plan_dir) == team.DUO
+    busy = blocking_features(plan, feature, parallel)
     if busy:
         errors.append(
             f"Feature '{busy[0]}' is still in progress; features are sequential, so wait "

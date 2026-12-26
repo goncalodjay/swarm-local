@@ -16,7 +16,7 @@ from swarm_python.handoff.project import roles_file, state_dir
 from swarm_python.handoff.roles import role_known
 from swarm_python.handoff.sequence import next_sequence
 from swarm_python.handoff.timefmt import now_iso, now_id_ts
-from swarm_python.handoff.validate import error_report, validate
+from swarm_python.handoff.validate import error_report, parse_defects, validate
 
 USAGE = """\
 Usage: swarm_handoff <draft-file>
@@ -29,6 +29,7 @@ priority: NN
 task: <short-stable-task-name>
 commit: <10-char-commit-abbrev>
 verdict: pass|fail          (reviewer only, required; it decides the route)
+defects: <type>=<n>[,...]   (reviewer only, optional)
 
 type: note
 to: <role>[,<role>...]
@@ -61,9 +62,23 @@ def sender_role():
     return role
 
 
-def body_text(type_, sender, canonical_commit, note_message, extra_body):
+def _wave_folder(task):
+    """The wave worktree of a plan feature, or None."""
+    try:
+        plan_dir = planlib.locate_plan_dir()
+        feature = planlib.feature_by_id(planlib.load(plan_dir), task)
+    except planlib.PlanError:
+        return None
+    wave = (feature or {}).get("worktree")
+    return planlib.project_root(plan_dir) / ".worktrees" / wave if wave in planlib.WAVE_NAMES else None
+
+
+def body_text(type_, sender, canonical_commit, note_message, extra_body, task=""):
     if type_ == "git_handoff":
-        text = f"Re-read your role and constitution.\n\nmerge_and_process {sender} {canonical_commit}"
+        folder = _wave_folder(task)
+        step = (f"work_in {folder} {canonical_commit}" if folder
+                else f"merge_and_process {sender} {canonical_commit}")
+        text = f"Re-read your role and constitution.\n\n{step}"
     elif type_ == "note":
         text = f"Re-read your role and constitution.\n\n{note_message}"
     else:
@@ -100,12 +115,15 @@ def write_handoff(headers, recipients, canonical_commit, sender, extra_body=""):
         lines.append(f"commit: {canonical_commit}")
         if headers.get("verdict"):
             lines.append(f"verdict: {headers['verdict']}")
+        if headers.get("defects"):
+            lines.append(f"defects: {headers['defects']}")
     elif type_ == "note":
         lines.append(f"message: {headers.get('message', '')}")
 
     lines.append(f"created_at: {created_at}")
     lines.append("")
-    lines.append(body_text(type_, sender, canonical_commit, headers.get("message", ""), extra_body))
+    lines.append(body_text(type_, sender, canonical_commit, headers.get("message", ""), extra_body,
+                           headers.get("task", "")))
 
     for d in (tmp_dir, outbox_dir, state_dir() / "sent", state_dir() / "failed"):
         d.mkdir(parents=True, exist_ok=True)
@@ -321,6 +339,7 @@ def apply_feature_transition(sender, headers, recipients, canonical_commit, extr
     try:
         transition = planlib.apply_handoff_transition(
             plan_dir, sender, recipients, task, headers.get("verdict"), metrics,
+            parse_defects(headers["defects"]) if headers.get("defects") else None,
         )
     except (planlib.PlanError, OSError) as e:
         move = planlib.planned_transition(sender, recipients, headers.get("verdict"))

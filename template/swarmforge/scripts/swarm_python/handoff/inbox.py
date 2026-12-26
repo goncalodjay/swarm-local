@@ -26,6 +26,11 @@ def batch_dirs(d: Path) -> list[Path]:
     return out
 
 
+def is_group_batch(d: Path) -> bool:
+    """A batch of a feature group's handoffs (the daemon adds `group:`)."""
+    return any(header_field(f, "group") for f in handoff_files(d))
+
+
 def new_batch_dir(in_process_dir: Path) -> Path:
     suffix = 1
     while True:
@@ -43,6 +48,9 @@ def print_task(file: Path, context=None) -> None:
     print(f"PRIORITY: {header_value(file, 'priority', '50')}")
     if task_name:
         print(f"TASK_NAME: {task_name}")
+    defects = header_field(file, "defects")
+    if defects:
+        print(f"DEFECTS: {defects}")
     if context is None:
         context = coder_context(task_name)
     if context:

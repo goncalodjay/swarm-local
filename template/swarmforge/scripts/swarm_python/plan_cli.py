@@ -3,7 +3,9 @@
 Output of `validate` is read by the specifier agent too, so it stays in
 English; the other subcommands print Spanish text for the human.
 """
+import json
 import os
+import re
 import sys
 
 from . import plan as planlib
@@ -18,9 +20,11 @@ Uso: swarm-kura plan <comando>
   status                        muestra el estado de cada feature, en orden
   renumber                      ordena las features por dependencias y numera sus
                                 archivos (features/01-<id>.md, 02-...) en orden de lectura
-  approve                       aprueba el plan (solo lo puede hacer una persona)
+  approve [--skip-gh-check]     aprueba el plan (solo lo puede hacer una persona); si origin
+                                es de GitHub, antes comprueba que gh pueda abrir los PRs
   start <id>                    equipo de 2 agentes: inicia la siguiente feature sobre la base
-                                (lo corre el specifier antes de implementarla)
+                                (lo corre el specifier antes de implementarla); inicia
+                                todas las pendientes de su grupo
   publish <id>                  (re)publica una feature terminada: sube el commit y abre el PR
   sync                          detecta PRs mergeados, sincroniza y despacha la siguiente feature
   rebase <id>                   devuelve una feature a 'pending' y pone el worktree del coder
@@ -98,25 +102,47 @@ def cmd_status(plan_dir):
     if plan.get("base_branch"):
         _out(f"Rama base: {plan['base_branch']}")
     _out(_decisions_line(plan, plan_dir))
-    features = plan.get("features", [])
-    for i, f in enumerate(features, 1):
-        _out(f"  {planlib.feature_prefix(i, len(features))}. {f.get('status', '?'):<15} {f.get('id', '?')}")
-        if f.get("base_commit"):
-            _out(f"      commit base: {f['base_commit'][:10]}")
-        if f.get("final_commit"):
-            _out(f"      commit final: {f['final_commit'][:10]}")
-        if f.get("pr_url"):
-            _out(f"      PR: {f['pr_url']}")
-        metrics = f.get("metrics") if isinstance(f.get("metrics"), dict) else None
-        if metrics and "prod_lines" in metrics:
-            outside = metrics.get("outside_allowed") or []
-            _out(f"      lineas de produccion: ~{metrics['prod_lines']} (guia ~{planlib.LINE_GUIDE})"
-                 f"; fuera de allowed_paths: {len(outside)}"
-                 f"; rondas de review: {f.get('review_rounds', 0)}"
-                 f"{'; escalada al architect' if f.get('escalated') else ''}")
-    nxt = planlib.next_ready_feature(plan)
-    _out(f"Proxima feature lista: {nxt['id'] if nxt else 'ninguna'}")
+    features = planlib._features(plan)
+    if not planlib.has_groups(plan):
+        for i, f in enumerate(features, 1):
+            _status_feature(f, i, len(features))
+        nxt = planlib.next_ready_feature(plan)
+        _out(f"Proxima feature lista: {nxt['id'] if nxt else 'ninguna'}")
+        return 0
+    units = planlib.group_units(plan)
+    position, upcoming = 0, None
+    for number, unit in enumerate(units, 1):
+        name = planlib.group_of(unit[0]) or unit[0].get("id", "?")
+        merged = sum(f.get("status") == "merged" for f in unit)
+        _out(f"Grupo {number} de {len(units)}: {name} ({merged} de {len(unit)} mergeadas)")
+        for f in unit:
+            position += 1
+            _status_feature(f, position, len(features))
+        if upcoming is None and all(f.get("status") == "pending" for f in unit):
+            upcoming = f"{name} ({', '.join(f.get('id', '?') for f in unit)})"
+    _out(f"Proximo grupo: {upcoming or 'ninguno'}")
     return 0
+
+
+def _status_feature(f, position, total):
+    _out(f"  {planlib.feature_prefix(position, total)}. {f.get('status', '?'):<15} {f.get('id', '?')}")
+    if f.get("base_commit"):
+        _out(f"      commit base: {f['base_commit'][:10]}")
+    if f.get("final_commit"):
+        _out(f"      commit final: {f['final_commit'][:10]}")
+    if f.get("pr_url"):
+        _out(f"      PR: {f['pr_url']}")
+    if f.get("worktree"):
+        _out(f"      worktree: .worktrees/{f['worktree']}")
+    if isinstance(f.get("defects"), dict) and f["defects"]:
+        _out("      defectos: " + ", ".join(f"{k}={v}" for k, v in sorted(f["defects"].items())))
+    metrics = f.get("metrics") if isinstance(f.get("metrics"), dict) else None
+    if metrics and "prod_lines" in metrics:
+        outside = metrics.get("outside_allowed") or []
+        _out(f"      lineas de produccion: ~{metrics['prod_lines']} (guia ~{planlib.LINE_GUIDE})"
+             f"; fuera de allowed_paths: {len(outside)}"
+             f"; rondas de review: {f.get('review_rounds', 0)}"
+             f"{'; escalada al architect' if f.get('escalated') else ''}")
 
 
 def cmd_renumber(plan_dir):
@@ -135,7 +161,43 @@ def cmd_renumber(plan_dir):
     return 0
 
 
-def cmd_approve(plan_dir, env):
+GITHUB_URL_RE = re.compile(
+    r"^(?:https?://(?:[^@/]+@)?github\.com/|git://github\.com/|git@github\.com:|"
+    r"ssh://git@(?:ssh\.)?github\.com(?::\d+)?/)([^/]+/[^/]+?)(?:\.git)?/?$")
+NETWORK_ERROR_RE = re.compile(
+    r"could not resolve|dial tcp|error connecting|network is unreachable|no route to host|"
+    r"connection (refused|reset|timed out)|i/o timeout|tls handshake timeout|check your internet",
+    re.IGNORECASE)
+
+
+def _gh_problem(plan_dir, flow=None):
+    """(blocking reason and fix, warning) about opening PRs on GitHub."""
+    root = planlib.project_root(plan_dir)
+    match = GITHUB_URL_RE.match(planlib.git_origin_url(root))
+    if not match:
+        return "", ""
+    repo = match.group(1)
+    run = flow.gh if flow is not None else plan_flow.run_gh
+    r = run(["repo", "view", repo, "--json", "viewerPermission"], cwd=root, timeout=20)
+    detail = r.err or r.out
+    if r.rc == 127:
+        return "gh (GitHub CLI) no esta instalado. Instalalo (https://cli.github.com) y corre `gh auth login`.", ""
+    if r.rc == 124 or (r.rc != 0 and NETWORK_ERROR_RE.search(detail)):
+        return "", f"no se pudo comprobar el acceso a GitHub ({detail}); se sigue sin comprobarlo."
+    if r.rc != 0:
+        return (f"gh no puede acceder a {repo}: {detail}\n"
+                "Corre `gh auth login` con una cuenta que tenga permiso de escritura en ese repositorio."), ""
+    try:
+        permission = json.loads(r.out).get("viewerPermission")
+    except (ValueError, AttributeError):
+        permission = None
+    if permission not in ("ADMIN", "MAINTAIN", "WRITE"):
+        return (f"la cuenta de gh no puede subir ramas a {repo} (permiso: {permission or 'desconocido'}). "
+                "Pedi permiso de escritura o cambia de cuenta con `gh auth login`."), ""
+    return "", ""
+
+
+def cmd_approve(plan_dir, env, skip_gh_check=False, flow=None):
     if env.get("SWARMFORGE_ROLE"):
         _err(
             "Solo una persona puede aprobar el plan: este comando no se puede "
@@ -154,6 +216,14 @@ def cmd_approve(plan_dir, env):
         for e in errors:
             _err(f"  - {e}")
         return 2
+    if not skip_gh_check:
+        problem, warning = _gh_problem(plan_dir, flow)
+        if warning:
+            _out(f"Advertencia: {warning}")
+        if problem:
+            _err(f"No se aprobo el plan: {problem}\n"
+                 "Para aprobar sin esta comprobacion: swarm-kura plan approve --skip-gh-check")
+            return 1
     try:
         planlib.approve(plan_dir, now_iso())
     except planlib.PlanError as e:
@@ -278,8 +348,8 @@ def main(argv, plan_dir=None, env=None, flow=None):
         return cmd_status(plan_dir)
     if cmd == "renumber" and not rest:
         return cmd_renumber(plan_dir)
-    if cmd == "approve" and not rest:
-        return cmd_approve(plan_dir, env)
+    if cmd == "approve" and rest in ([], ["--skip-gh-check"]):
+        return cmd_approve(plan_dir, env, bool(rest), flow)
     if cmd == "start" and len(rest) == 1:
         return cmd_start(plan_dir, rest[0], flow)
     if cmd == "publish" and len(rest) == 1:

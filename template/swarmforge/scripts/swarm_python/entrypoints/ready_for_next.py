@@ -6,10 +6,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent.parent))
 
 import os
 
-from swarm_python.handoff.format import header_value, set_header
+from swarm_python.handoff.format import header_field, header_value, set_header
 from swarm_python.handoff.inbox import (
     batch_dirs,
     handoff_files,
+    is_group_batch,
     new_batch_dir,
     print_batch,
     print_task,
@@ -40,6 +41,10 @@ def run_task_mode():
     in_process_batches = batch_dirs(in_process_dir)
     in_process_files = handoff_files(in_process_dir)
 
+    if len(in_process_batches) == 1 and not in_process_files and is_group_batch(in_process_batches[0]):
+        print_batch(in_process_batches[0])
+        return
+
     if in_process_batches:
         fail(
             2,
@@ -61,6 +66,12 @@ def run_task_mode():
     new_files = handoff_files(new_dir)
     if not new_files:
         print("NO_TASK")
+        return
+
+    group = header_field(new_files[0], "group")
+    together = [f for f in new_files if group and header_field(f, "group") == group]
+    if len(together) > 1:
+        take_batch(in_process_dir, together)
         return
 
     source = new_files[0]
@@ -105,11 +116,14 @@ def run_batch_mode():
         return
 
     batch_priority = header_value(new_files[0], "priority", "50")
-    batch_dir = new_batch_dir(in_process_dir)
     selected = [
         f for f in new_files if header_value(f, "priority", "50") == batch_priority
     ]
+    take_batch(in_process_dir, selected)
 
+
+def take_batch(in_process_dir, selected):
+    batch_dir = new_batch_dir(in_process_dir)
     batch_dir.mkdir(parents=True, exist_ok=False)
     for src in selected:
         tgt = batch_dir / src.name
@@ -120,12 +134,6 @@ def run_batch_mode():
             )
         src.rename(tgt)
         set_header(tgt, "dequeued_at", now_iso())
-
-    if not selected:
-        fail(
-            2,
-            f"AMBIGUOUS_TASK_STATE: no tasks selected for batch priority {batch_priority}.",
-        )
 
     print_batch(batch_dir)
 

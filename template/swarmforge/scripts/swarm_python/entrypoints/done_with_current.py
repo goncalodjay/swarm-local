@@ -8,7 +8,7 @@ import os
 import subprocess
 
 from swarm_python.handoff.format import header_field, set_header
-from swarm_python.handoff.inbox import batch_dirs, handoff_files
+from swarm_python.handoff.inbox import batch_dirs, handoff_files, is_group_batch
 from swarm_python.handoff.project import inbox_dir, state_dir
 from swarm_python.handoff.roles import role_known, role_receive_mode
 from swarm_python.handoff.timefmt import now_iso
@@ -107,6 +107,10 @@ def run_task_mode(role, no_reply=False):
     in_process_dir, completed_dir = ensure_inbox_dirs()
     in_process_batches = batch_dirs(in_process_dir)
     in_process_files = handoff_files(in_process_dir)
+
+    if len(in_process_batches) == 1 and not in_process_files and is_group_batch(in_process_batches[0]):
+        run_batch_mode(role, no_reply)
+        return
 
     if in_process_batches:
         fail(

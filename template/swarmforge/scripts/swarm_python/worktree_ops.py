@@ -33,6 +33,10 @@ TRACKED = "tracked"
 UNTRACKED = "untracked"
 IGNORED = "ignored"
 OTHER = "other"
+# An unfinished git operation (or a running git) leaves one of these behind.
+GUARDED_STATE_PATHS = (
+    "rebase-merge", "rebase-apply", "MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "index.lock",
+)
 
 
 def git(*args, cwd=None, timeout=GIT_TIMEOUT):
@@ -197,6 +201,49 @@ def reset_to(path, branch, base):
     """Force the worktree's branch onto `base` (the branch keeps its name)."""
     rc, _, err = git("checkout", "-q", "-B", branch, base, cwd=path)
     return rc == 0, err
+
+
+def wave_blocker(path, branch):
+    """Why a wave worktree cannot be reused for a new feature ('' = it can, or
+    it does not exist yet)."""
+    path = Path(path)
+    if not path.exists():
+        return ""
+    if not (path / ".git").exists():
+        return "exists and is not a git worktree" if any(path.iterdir()) else ""
+    for state in GUARDED_STATE_PATHS:
+        rc, out, err = git("rev-parse", "--git-path", state, cwd=path)
+        if rc != 0:
+            return f"cannot be inspected ({err})"
+        if (path / out).exists():
+            return f"has an unfinished git operation ({state})"
+    current = branch_of(path)
+    if current != branch:
+        return f"is on '{current or '?'}', not '{branch}'"
+    return cleanliness(path)[1]
+
+
+def prepare_wave(root, path, branch, base):
+    """Create the wave worktree on `base`, or move an existing one (already
+    cleared by wave_blocker) onto it, backing up commits the move would orphan.
+    Returns (ok, message)."""
+    path, name = Path(path), Path(path).name
+    exists = (path / ".git").exists()
+    if not exists:
+        git("worktree", "prune", cwd=root)
+    tip = head_commit(path) if exists else resolve(f"refs/heads/{branch}", cwd=root)
+    if exists and tip == base:
+        return True, ""
+    if tip and not is_ancestor(tip, base, cwd=root):
+        ref, err = backup_ref(root, name, tip)
+        if not ref:
+            return False, f"the worktree {path} has commits that could not be backed up ({err})"
+    if exists:
+        ok, err = reset_to(path, branch, base)
+    else:
+        rc, _, err = git("worktree", "add", "-q", "-B", branch, str(path), base, cwd=root)
+        ok = rc == 0
+    return ok, "" if ok else f"the worktree {path} could not be put on {base[:10]} ({err})"
 
 
 def ensure_descends(path, branch, base, role="coder", force=False):
