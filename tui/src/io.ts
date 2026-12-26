@@ -2,6 +2,7 @@ import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { parseHistory, type HistoryEntry } from "./history.ts";
+import { currentGroup, type GroupView } from "./plan.ts";
 import { parseRoles } from "./roles.ts";
 import { readHandoffSnapshot } from "./handoffs.ts";
 import { appendLogEntry, logPathForRoot } from "./log.ts";
@@ -326,6 +327,15 @@ export class FileSystemTuiIO implements TuiIO {
     const herdrSession = this.socketPath();
     if (herdrSession === "") return Promise.resolve([]);
     return queryHerdrAgentsImpl(herdrSession);
+  }
+
+  readGroup(): GroupView | null {
+    const file = path.join(this.root, ".swarmforge", "plan", "plan.json");
+    try {
+      return currentGroup(readFileSync(file, "utf8"));
+    } catch {
+      return null;
+    }
   }
 
   readHistory(): HistoryEntry[] {

@@ -10,6 +10,7 @@
 
 import { REQUIRED_SIZE, type App } from "./app.ts";
 import { entriesFor, entryGist, entryHeading, lastLines, type HistoryEntry } from "./history.ts";
+import type { GroupView } from "./plan.ts";
 import { isDisabledMenuItem, MENU_DASHBOARD, menuItems } from "./menu.ts";
 import { lifecycleLabel } from "./status.ts";
 import type { AgentState, FocusTarget, HandoffInfo, Mode, Role, Status, TerminalSize } from "./types.ts";
@@ -40,6 +41,8 @@ export interface FrameModel {
   detachHint: string;
   /** Recent messages and last answer of the selected role, for the detail panel. */
   recent: DetailLine[];
+  /** The feature group being built (empty when the plan uses none). */
+  group?: DetailLine[];
   /** The open full-history view (`h`), or null. */
   historyView: { role: string; lines: string[]; scroll: number } | null;
 }
@@ -68,11 +71,20 @@ export function frameModel(app: App): FrameModel {
     herdrTotal: app.roles.length,
     spinnerFrame: app.spinnerFrame,
     detachHint: app.detachHint,
+    group: groupLines(app.group),
     recent: recentLines(app.agents[app.selection]?.role ?? null, app.history, app.lastAnswers),
     historyView: app.historyView
       ? { role: app.historyView.role, lines: app.historyLines(), scroll: app.historyView.scroll }
       : null,
   };
+}
+
+export function groupLines(group: GroupView | null): DetailLine[] {
+  if (!group) return [];
+  return [
+    { text: `Grupo ${group.name}: ${group.merged} de ${group.members.length} mergeadas`, tone: "default" },
+    ...group.members.map((m): DetailLine => ({ text: `  ${m.id}: ${m.status}`, tone: "muted" })),
+  ];
 }
 
 const RECENT_MESSAGES = 3;

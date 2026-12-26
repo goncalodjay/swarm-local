@@ -61,6 +61,9 @@ class FakeIO implements TuiIO {
 
   historyText = "";
   lastAnswers: Record<string, string> = {};
+  readGroup() {
+    return null;
+  }
   readHistory() {
     return parseHistory(this.historyText);
   }

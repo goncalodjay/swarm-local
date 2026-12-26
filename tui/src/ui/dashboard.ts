@@ -194,7 +194,8 @@ function buildDetailPanel(renderer: CliRenderer, theme: Theme, model: FrameModel
     paddingLeft: 1,
     paddingRight: 1,
   });
-  const lines = [...detailLines(agent), ...(model.recent.length > 0 ? [{ text: "", tone: "muted" as const }, ...model.recent] : [])];
+  const sections = [model.group ?? [], model.recent].filter((section) => section.length > 0);
+  const lines = [...detailLines(agent), ...sections.flatMap((section) => [{ text: "", tone: "muted" as const }, ...section])];
   for (const [index, line] of lines.entries()) {
     box.add(text(renderer, {
       id: `detail-${index}`,

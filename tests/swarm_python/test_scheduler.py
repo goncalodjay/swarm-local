@@ -263,6 +263,30 @@ class SchedulerTest(unittest.TestCase):
             self.clock.now += sched.WAKE_BACKOFF_S[0]
         self.assertEqual(self.herdr.woken[:1], [self.row("specifier").pane_id])
 
+    def test_a_fresh_session_request_restarts_the_specifier_only_once_it_is_idle_and_alone(self):
+        self.s.fresh_dir = Path(self.tmp.name) / "fresh"
+        self.s.tick(self.state)
+        old = self.state["specifier"]["session_id"]
+        self.s.fresh_dir.mkdir()
+        (self.s.fresh_dir / "specifier").touch()
+        write_handoff(self.row("specifier").worktree_path, "new", "n.handoff")
+        self.clock.now += 60
+        for _ in range(sched.STALE_IDLE_TICKS + 1):
+            self.s.tick(self.state)  # working
+        self.idle("specifier")
+        for _ in range(sched.STALE_IDLE_TICKS + 1):
+            self.attach("specifier")
+            self.s.tick(self.state)
+        self.assertEqual(self.herdr.stopped, [])
+        self.attach("coder")
+        for _ in range(sched.STALE_IDLE_TICKS + 1):
+            self.s.tick(self.state)
+        self.assertEqual(self.herdr.woken, [])
+        plan = self.launches[-1][1]
+        self.assertEqual((len(self.launches), plan.resume), (2, False))
+        self.assertNotEqual(plan.session_id, old)
+        self.assertFalse((self.s.fresh_dir / "specifier").exists())
+
     def test_a_stale_heartbeat_from_a_dead_tui_is_ignored(self):
         self.s.tick(self.state)
         self.clock.now += 30

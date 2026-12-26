@@ -1,6 +1,8 @@
 """Publish, merge detection, sync and next-feature dispatch for plan features.
 
-Features are strictly sequential. After the closing role (the architect, or
+Features are built one GROUP at a time (a feature without a group is a group
+of one); the duo builds the features of a group in parallel, each in its own
+wave worktree. After the closing role (the architect, or
 the reviewer of the duo, see team.py) reports a feature complete, CODE (never
 an LLM) does the delivery:
 
@@ -76,7 +78,6 @@ PR_FIELDS = "state,baseRefName,headRefName,headRefOid,mergeCommit"
 # anywhere, including inside these paths, still block. The rules live in
 # worktree_ops so the sync and the handoff gate agree on them.
 SWARM_OWNED_UNTRACKED = worktree_ops.SWARM_OWNED_UNTRACKED
-GUARDED_STATE_PATHS = ("rebase-merge", "rebase-apply", "MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD")
 
 _REDACTIONS = (
     (re.compile(r"\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}"), "[redacted-token]"),
@@ -224,7 +225,7 @@ def extract_report(body):
     """The architect's free-form report inside a delivered handoff body."""
     kept = []
     for line in str(body or "").splitlines():
-        if line.startswith("Re-read your role and constitution.") or line.startswith("merge_and_process "):
+        if line.startswith("Re-read your role and constitution.") or line.startswith(("merge_and_process ", "work_in ")):
             continue
         kept.append(line)
     return "\n".join(kept).strip()[:MAX_REPORT_CHARS]
@@ -439,7 +440,22 @@ class PlanFlow:
             return full
         name = info.get("worktree-name") or closer
         tip = self._resolve(f"refs/heads/swarmforge-{name}")
-        return tip if tip and tip.startswith(short) else ""
+        if tip and tip.startswith(short):
+            return tip
+        for wave in planlib.WAVE_NAMES:
+            tip = self._resolve(f"refs/heads/swarmforge-{wave}")
+            if tip and tip.startswith(short):
+                return tip
+        return ""
+
+    def _closer_branch(self, feature, roles=None):
+        """Branch that holds the closing role's work on a feature."""
+        if roles is None:
+            roles = roles_from_tsv(self.root / ".swarmforge" / "roles.tsv")
+        wave = (feature or {}).get("worktree")
+        closer = team.CLOSER[team.team_of(roles)]
+        name = wave or (roles.get(closer) or {}).get("worktree-name") or closer
+        return f"swarmforge-{name}"
 
     def publish(self, feature_id):
         """Push the feature's final commit to its own branch and open a PR.
@@ -462,12 +478,13 @@ class PlanFlow:
             return PublishResult(True, f"Already published: {feature['pr_url']}", feature["pr_url"])
         final = self._resolve(feature.get("final_commit") or "")
         if not final:
-            # The completion handoff was never seen: fall back to the architect's branch tip.
-            final = self._resolve("refs/heads/swarmforge-architect")
+            # The completion handoff was never seen: fall back to the closing role's branch tip.
+            fallback = self._closer_branch(feature)
+            final = self._resolve(f"refs/heads/{fallback}")
             if not final:
                 return PublishResult(False, "The feature has no usable final commit recorded.", "")
             planlib.update_feature(self.plan_dir, feature_id, final_commit=final)
-            self._log("publish-fallback", feature_id, f"using the swarmforge-architect tip {final[:10]}")
+            self._log("publish-fallback", feature_id, f"using the {fallback} tip {final[:10]}")
         base, err = self._targets(plan)
         if err:
             return PublishResult(False, f"Refusing to publish: {err}.", "")
@@ -580,12 +597,14 @@ class PlanFlow:
     def _notify_publish_failure(self, roles, task, why):
         self._log("publish-failed", task, why)
         try:
+            feature = planlib.feature_by_id(planlib.load(self.plan_dir), task)
+            branch = self._closer_branch(feature, roles)
             self._send_note(
                 roles, f"PR for '{task}' not opened; run: swarm-kura plan publish {task}"[:80],
                 f"SwarmForge could not publish feature '{task}' automatically.\n\nReason: {why}\n\n"
                 f"The feature stays 'awaiting_merge'. Tell the user, who can fix the cause "
                 f"(remote, gh login) and run `swarm-kura plan publish {task}`, or push the "
-                f"`swarmforge-architect` branch and open the PR by hand. Merge detection keeps "
+                f"`{branch}` branch and open the PR by hand. Merge detection keeps "
                 f"working once the commit lands on the base branch. Without gh and a login, "
                 f"squash or rebase merges cannot be detected: the user then runs "
                 f"`swarm-kura plan set-status {task} merged`.")
@@ -756,12 +775,19 @@ class PlanFlow:
                     # an earlier sync may be ready now: no role may stay on a
                     # stale base forever.
                     return self._retry_blocked_unlocked(roles)
-                for older in unsynced[:-1]:
-                    planlib.update_feature(self.plan_dir, older["id"], synced_at=now_iso())
-                return self._sync_locked(unsynced[-1]["id"], roles, fetch_state)
+                delivered = [f for f in unsynced if self._merged_through_delivery(f)]
+                return self._sync_locked((delivered or unsynced)[-1]["id"], roles, fetch_state)
         except planlib.PlanError as e:
             self._log("sync-error", str(e))
             return []
+
+    @staticmethod
+    def _merged_through_delivery(feature):
+        return bool(feature.get("merge_commit") or feature.get("pr_url") or feature.get("merge_source"))
+
+    def _mark_synced(self, features):
+        for f in features:
+            planlib.update_feature(self.plan_dir, f["id"], synced_at=now_iso())
 
     def _retry_blocked(self, roles):
         """Move the worktrees a previous sync could not move. Takes the lock."""
@@ -789,11 +815,11 @@ class PlanFlow:
         # The role that holds the feature in progress keeps its worktree: moving
         # it would move the work that is being done. The other roles can catch
         # up (the blocker check below already proves they are idle and clean).
-        busy = self._role_working_on(plan, team.team_of(roles))
+        busy = self._roles_working(plan, team.team_of(roles))
         actions = []
         still = {}
         for role, (name, path, why) in self._blocked_roles.items():
-            if role == busy:
+            if role in busy:
                 still[role] = (name, path, why)
                 continue
             if not Path(path).is_dir():
@@ -812,14 +838,10 @@ class PlanFlow:
         return actions
 
     @staticmethod
-    def _role_working_on(plan, team_=team.QUAD):
-        """The role that holds the feature in progress ('' when there is none)."""
+    def _roles_working(plan, team_=team.QUAD):
+        """The roles that hold a feature in progress."""
         holders = team.HOLDER[team_]
-        for f in planlib._features(plan):
-            status = f.get("status")
-            if status in holders:
-                return holders[status]
-        return ""
+        return {holders[f.get("status")] for f in planlib._features(plan) if f.get("status") in holders}
 
     def sync_and_advance(self, feature_id, roles, fetch_state=None):
         """Bring the checkout and idle worktrees up to the merged base, then
@@ -839,6 +861,8 @@ class PlanFlow:
         if (feature is None or feature.get("status") != "merged" or feature.get("synced_at")
                 or planlib.in_progress_features(plan)):
             return []  # another process got here first, or the state moved on
+        merged = [f for f in planlib._features(plan)
+                  if f.get("status") == "merged" and not f.get("synced_at")]
         base, err = self._targets(plan)
         if err:
             self._refuse(roles, err)
@@ -866,12 +890,12 @@ class PlanFlow:
 
         # Merged by hand with no PR, merge commit or detection behind it: we do
         # not know what the human merged, so the worktrees are NOT reset.
-        manual = not (feature.get("merge_commit") or feature.get("pr_url") or feature.get("merge_source"))
+        manual = not any(self._merged_through_delivery(f) for f in merged)
         if manual:
             self._log("sync-manual", feature_id,
                       "marked merged by hand without a PR or merge commit: master fast-forward "
                       "attempted, worktrees left untouched, next feature not auto-dispatched")
-            planlib.update_feature(self.plan_dir, feature_id, synced_at=now_iso())
+            self._mark_synced(merged)
             return [self._advance_manual(feature_id, roles, warnings)]
 
         final = feature.get("final_commit") or ""
@@ -922,7 +946,7 @@ class PlanFlow:
         self._defer_until = 0.0
         actions = [f"synced worktrees to {head[:10]}"]
         actions.append(self._advance(feature_id, roles, head, warnings))
-        planlib.update_feature(self.plan_dir, feature_id, synced_at=now_iso())
+        self._mark_synced(merged)
         return actions
 
     def _note_blocked_roles(self, roles, blocked):
@@ -947,7 +971,7 @@ class PlanFlow:
         outbox = wt / ".swarmforge" / "handoffs" / "outbox"
         if outbox.is_dir() and any(p.is_file() for p in outbox.rglob("*")):
             return "has unsent outbox handoffs"
-        for state_path in GUARDED_STATE_PATHS:
+        for state_path in worktree_ops.GUARDED_STATE_PATHS:
             r = self._g("rev-parse", "--git-path", state_path, cwd=path)
             if r.rc != 0:
                 return f"git state could not be inspected ({r.err})"
@@ -1156,18 +1180,85 @@ class PlanFlow:
         head = self._resolve(target)
         if not head:
             return False, f"{target} does not resolve"
-        info = roles.get("specifier") or {}
-        name, path = info.get("worktree-name", ""), info.get("worktree-path", "")
-        detail = ""
-        if path and name not in NO_WORKTREE and not _same_path(path, self.root) and Path(path).is_dir():
-            ok, detail = worktree_ops.ensure_descends(path, f"swarmforge-{name}", head, "specifier")
-            if not ok:
-                return False, detail
-        errors, _snapshot = planlib.reserve_feature(self.plan_dir, feature_id, head)
+        ok, message, _snapshots = self._start(feature_id, roles, head)
+        return ok, message
+
+    def _start(self, feature_id, roles, head, synced=False):
+        """Reserve the feature and every other pending feature of its group on
+        `head`. Returns (ok, message, snapshots). `synced` says the
+        specifier's worktree was already moved onto `head`."""
+        try:
+            with planlib.plan_lock(self.plan_dir, "wave.lock", stale=FLOW_LOCK_STALE_S):
+                return self._start_locked(feature_id, roles, head, synced)
+        except planlib.PlanError as e:
+            return False, str(e), {}
+
+    def _start_locked(self, feature_id, roles, head, synced):
+        plan = planlib.load(self.plan_dir)
+        feature = planlib.feature_by_id(plan, feature_id)
+        members = planlib.group_members(plan, feature)
+        tasks = [feature_id]
+        if feature.get("status") == "pending":
+            tasks = [m["id"] for m in members if m.get("status") == "pending"]
+        errors = []
+        for task in tasks:
+            errors += [e for e in planlib.check_specifier_to_coder(self.plan_dir, task, parallel=True)
+                       if e not in errors]
         if errors:
-            return False, " ".join(errors)
-        self._log("started", feature_id, head[:10], detail)
-        return True, (f"Feature '{feature_id}' started on the base {head[:10]}. {detail}".strip())
+            return False, " ".join(errors), {}
+        waves, detail = {}, ""
+        if len(members) > 1:
+            waves, problem = self._prepare_waves(members, tasks, head)
+            if problem:
+                return False, problem, {}
+        elif not synced:
+            info = roles.get("specifier") or {}
+            name, path = info.get("worktree-name", ""), info.get("worktree-path", "")
+            if path and name not in NO_WORKTREE and not _same_path(path, self.root) and Path(path).is_dir():
+                ok, detail = worktree_ops.ensure_descends(path, f"swarmforge-{name}", head, "specifier")
+                if not ok:
+                    return False, detail, {}
+        errors, snapshots = planlib.reserve_features(
+            self.plan_dir, tasks, head, parallel=True, worktrees=waves)
+        if errors:
+            return False, " ".join(errors), {}
+        for task in tasks:
+            self._log("started", task, head[:10], waves.get(task, detail))
+        if not waves:
+            return True, f"Feature '{feature_id}' started on the base {head[:10]}. {detail}".strip(), snapshots
+        where = ", ".join(f"'{t}' in {self.root / '.worktrees' / waves[t]}" for t in tasks)
+        return True, (f"Group '{planlib.group_of(feature)}' started on the base {head[:10]}: {where}. "
+                      "Work on each feature only inside its own folder."), snapshots
+
+    def _prepare_waves(self, members, tasks, head):
+        """({task: wave name}, '') with every wave on `head`, or ({}, why not).
+        All are checked before any is touched."""
+        used = {m.get("worktree") for m in members
+                if m["id"] not in tasks and m.get("status") in planlib.IN_PROGRESS}
+        free = [w for w in planlib.WAVE_NAMES if w not in used]
+        waves = dict(zip(tasks, free))
+        if len(waves) < len(tasks):
+            return {}, "there is no free wave worktree for every feature of the group"
+        paths = {w: self.root / ".worktrees" / w for w in waves.values()}
+        for wave, path in paths.items():
+            why = worktree_ops.wave_blocker(path, f"swarmforge-{wave}")
+            if why:
+                return {}, (f"the worktree {path} {why}; commit, stash or discard that work "
+                            "and start the feature again")
+        for wave, path in paths.items():
+            ok, message = worktree_ops.prepare_wave(self.root, path, f"swarmforge-{wave}", head)
+            if not ok:
+                return {}, message
+        return waves, ""
+
+    def _request_fresh_session(self, role):
+        """The next launch of `role` starts a new session (see scheduler.py)."""
+        try:
+            fresh = self.root / ".swarmforge" / "fresh"
+            fresh.mkdir(parents=True, exist_ok=True)
+            (fresh / role).touch()
+        except OSError as e:
+            self._log("fresh-session-error", role, str(e))
 
     def _advance_manual(self, merged_id, roles, warnings):
         plan = planlib.load(self.plan_dir)
@@ -1206,13 +1297,41 @@ class PlanFlow:
                             f"Feature '{merged_id}' was merged. Automatic dispatch is disabled "
                             f"(auto_next=false): hand off the next ready feature yourself.{extra}")
             return f"'{merged_id}' merged; auto_next is off"
-        nxt = planlib.next_ready_feature(plan)
+        duo = team.team_of(roles) == team.DUO
+        nxt = planlib.next_ready_feature(plan, duo)
         if nxt is None:
             self._send_note(roles, f"Feature {merged_id} merged; no feature is ready."[:80],
                             f"Feature '{merged_id}' was merged but no pending feature has all its "
                             f"dependencies merged. Check `swarm-kura plan status`.{extra}")
             return f"'{merged_id}' merged; no feature ready"
         task = nxt["id"]
+        if duo:
+            # The duo's specifier implements the features itself: they are
+            # reserved on the new base, so the note is the dispatch.
+            ok, message, snapshots = self._start(task, roles, head, synced=True)
+            if not ok:
+                self._send_note(roles, f"Feature {merged_id} merged; {task} not dispatched."[:80],
+                                f"The next feature was not started: {message}{extra}")
+                return f"'{merged_id}' merged; dispatch of '{task}' rejected"
+            if planlib.has_groups(plan):
+                self._request_fresh_session("specifier")
+            started = ", ".join(snapshots)
+            if len(planlib.group_members(plan, nxt)) > 1:
+                title = f"Feature {merged_id} merged; started {started}."
+                body = (f"Feature '{merged_id}' was merged. {message} Implement {started} now, "
+                        f"as your role describes.{extra}")
+            else:
+                title = f"Feature {merged_id} merged; {task} started."
+                body = (f"Feature '{merged_id}' was merged and '{task}' was started "
+                        f"automatically on the base {head[:10]}: your worktree is on it. "
+                        f"Implement '{task}' now, as your role describes.{extra}")
+            try:
+                self._send_note(roles, title[:80], body)
+            except Exception:
+                for fid, snapshot in snapshots.items():
+                    planlib.restore_feature(self.plan_dir, fid, snapshot)
+                raise
+            return f"'{merged_id}' merged; started {', '.join(repr(t) for t in snapshots)}"
         # Same gate as a hand-written specifier -> coder handoff (approval, hash,
         # dependencies, one-in-progress), then the same `coding` reservation.
         errors, snapshot = planlib.reserve_feature(self.plan_dir, task, head)
@@ -1221,19 +1340,6 @@ class PlanFlow:
                             "The next feature was rejected by the plan gate:\n- "
                             + "\n- ".join(errors) + extra)
             return f"'{merged_id}' merged; dispatch of '{task}' rejected"
-        if team.team_of(roles) == team.DUO:
-            # The duo's specifier implements the feature itself: it is already
-            # reserved on the new base (its worktree was synced above), so the
-            # note is the dispatch.
-            try:
-                self._send_note(roles, f"Feature {merged_id} merged; {task} started."[:80],
-                                f"Feature '{merged_id}' was merged and '{task}' was started "
-                                f"automatically on the base {head[:10]}: your worktree is on it. "
-                                f"Implement '{task}' now, as your role describes.{extra}")
-            except Exception:
-                planlib.restore_feature(self.plan_dir, task, snapshot)
-                raise
-            return f"'{merged_id}' merged; started '{task}'"
         try:
             short = self._g("rev-parse", "--short=10", head).out or head[:10]
             self._write_outbox(

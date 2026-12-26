@@ -6,6 +6,7 @@ import { agentState, isAnimatedMarker } from "./status.ts";
 import { child } from "./logger.ts";
 import { findAgentForRole } from "./herdr.ts";
 import { historyViewLines, type HistoryEntry } from "./history.ts";
+import type { GroupView } from "./plan.ts";
 import { notifyBlocked, notifyFinished } from "./sound.ts";
 import { alertNeedsHuman } from "./notifications.ts";
 
@@ -80,6 +81,8 @@ export interface TuiIO {
   requestWake(role: string): void;
   /** Tell the scheduler the human is inside this role's terminal (null: nobody). */
   markAttached(role: string | null): void;
+  /** The feature group of the plan being built, or null. */
+  readGroup(): GroupView | null;
   /** Every delivered handoff with its summary, oldest first. */
   readHistory(): HistoryEntry[];
   /** The role's screen when it last finished a turn, or null. */
@@ -143,6 +146,7 @@ export class App {
   /** The role whose terminal the human is in, while attached. */
   attachedRole: string | null = null;
   history: HistoryEntry[] = [];
+  group: GroupView | null = null;
   lastAnswers: Record<string, string | null> = {};
   /** The full history of one role, opened with `h`; null when closed. */
   historyView: { role: string; scroll: number } | null = null;
@@ -184,6 +188,7 @@ export class App {
     this.detectHerdrTransitions();
     this.alertWaitingAgents();
     this.openWokenRole();
+    this.group = this.io.readGroup();
     this.refreshHistory();
   }
 

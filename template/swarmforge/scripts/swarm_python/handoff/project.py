@@ -1,3 +1,4 @@
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -37,8 +38,27 @@ def project_root() -> Path:
     return found
 
 
+def _role_dir() -> Path:
+    """The folder that holds the role's mailbox: the current one, except inside
+    a wave worktree, where the role only visits to work on a feature."""
+    cwd = Path.cwd()
+    parts = cwd.parts
+    for i, part in enumerate(parts[:-1]):
+        if part != ".worktrees" or not parts[i + 1].startswith("wave-"):
+            continue
+        try:
+            rows = (Path(*parts[:i]) / ".swarmforge" / "roles.tsv").read_text(encoding="utf-8")
+        except OSError:
+            break
+        for line in rows.splitlines():
+            fields = line.split("\t")
+            if len(fields) > 2 and fields[0] == os.environ.get("SWARMFORGE_ROLE"):
+                return Path(fields[2])
+    return cwd
+
+
 def state_dir() -> Path:
-    return Path.cwd() / ".swarmforge" / "handoffs"
+    return _role_dir() / ".swarmforge" / "handoffs"
 
 
 def inbox_dir() -> Path:

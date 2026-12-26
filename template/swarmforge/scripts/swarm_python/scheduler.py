@@ -32,6 +32,10 @@ role's agent alive and idle, the handoff daemon calls `tick` every poll:
   foreground is back at its shell, and the launcher is never typed into a
   pane where an agent is still alive.
 
+A file `<fresh_dir>/<role>` (written when a feature group starts by itself)
+makes the role's next launch a new session; a running agent with mail waiting
+is stopped for it once it is idle and nobody has its terminal open.
+
 Roles overlap briefly by design: the recipient starts as soon as mail
 arrives while the sender is still finishing up.
 """
@@ -169,7 +173,8 @@ def next_task(worktree: Path, fallback: str) -> str:
 class Scheduler:
     def __init__(self, rows, herdr, launcher, log, clock=time.time, sleep=time.sleep,
                  kiro_lookup=find_kiro_session, opencode_lookup=find_opencode_session, wake_dir=None, last_dir=None, attached_file=None,
-                 log_dir=None, claude_saved=lambda session_id: True, codex_lookup=find_codex_session):
+                 log_dir=None, claude_saved=lambda session_id: True, codex_lookup=find_codex_session,
+                 fresh_dir=None):
         """rows: RoleRow list in config order (index 0 is the specifier).
         herdr: object with pane_statuses() -> {pane_id: status},
                foreground(pane_id) -> (pgid, shell_pid),
@@ -193,6 +198,7 @@ class Scheduler:
         self.attached_file = Path(attached_file) if attached_file else None
         # `<log_dir>/<role>-agent.log`: the launch script appends the agent's exit code.
         self.log_dir = Path(log_dir) if log_dir else None
+        self.fresh_dir = Path(fresh_dir) if fresh_dir else None
         self.claude_saved = claude_saved  # session_id -> did claude keep that conversation
         self._logged = {}       # key -> (signature, time) for rate-limited logs
         self._fg_unknown = {}   # role -> clock() since which the foreground has been continuously unknown
@@ -249,6 +255,9 @@ class Scheduler:
 
     def is_running(self, state: dict, role: str) -> bool:
         return state.get(role, {}).get("status") == "running"
+
+    def wants_fresh(self, role) -> bool:
+        return self.fresh_dir is not None and (self.fresh_dir / role).is_file()
 
     def tick(self, state: dict) -> None:
         now = self.clock()
@@ -337,6 +346,16 @@ class Scheduler:
                               f"pending={pending}", "not parking or typing into this pane")
             return True
         st["idle_ticks"] = st["idle_ticks"] + 1 if idle else 0
+        if pending and self.wants_fresh(row.role):
+            # Waking it would continue the old conversation: wait until it is
+            # idle, then stop it and launch a new one.
+            if (st["idle_ticks"] >= STALE_IDLE_TICKS and not self._booting(st, now)
+                    and self._stop_allowed()):
+                self.log("fresh-session", row.role, "stopping the idle agent")
+                if self._stop_and_verify(row):
+                    self._mark_parked(st)
+                    return False
+            return True
         if not self._wake_if_mail_is_waiting(index, row, st, idle, statuses, now):
             return False  # woke it too often in vain: it was stopped, relaunch
         self._remind_stale_task(index, row, st, idle, now)
@@ -529,6 +548,9 @@ class Scheduler:
             self.log("claude-resume-fallback", row.role, f"session={plan.session_id}",
                      "claude never saved that conversation; starting fresh")
             plan = SessionPlan(new_session_id(row.agent, row.role, task), resume=False)
+        fresh = self.wants_fresh(row.role)
+        if fresh and plan and plan.resume:
+            plan = SessionPlan(new_session_id(row.agent, row.role, task), resume=False)
         if row.agent in SELF_NAMED_AGENTS and plan and not plan.resume and st["task"] == task and task:
             self.log("kiro-resume-fallback" if row.agent == "kiro-cli" else f"{row.agent}-resume-fallback", row.role, f"task={task}",
                      "no recorded session id for this feature; starting fresh")
@@ -537,6 +559,8 @@ class Scheduler:
             "resume" if plan and plan.resume else "fresh",
         )
         self.launcher(index, row, plan)
+        if fresh:
+            (self.fresh_dir / row.role).unlink(missing_ok=True)
         st.update(
             status="running",
             task=task,

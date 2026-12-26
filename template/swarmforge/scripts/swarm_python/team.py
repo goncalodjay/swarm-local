@@ -64,12 +64,16 @@ def routes(team: str) -> dict:
     return ROUTES.get(team, ROUTES[QUAD])
 
 
-def team_of_conf(config_file) -> str:
-    """Team of a swarmforge.conf (its `window` rows); QUAD when unreadable."""
+def conf_roles(config_file) -> list:
+    """Roles of a swarmforge.conf (its `window` rows); [] when unreadable."""
     try:
         lines = Path(config_file).read_text(encoding="utf-8").splitlines()
     except OSError:
-        return QUAD
-    roles = [line.split()[1] for line in lines
-             if line.strip().startswith("window") and len(line.split()) > 1]
-    return team_of(roles)
+        return []
+    return [line.split()[1] for line in lines
+            if line.strip().startswith("window") and len(line.split()) > 1]
+
+
+def team_of_conf(config_file) -> str:
+    """Team of a swarmforge.conf; QUAD when unreadable."""
+    return team_of(conf_roles(config_file))

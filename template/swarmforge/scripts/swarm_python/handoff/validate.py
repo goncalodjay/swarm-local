@@ -20,6 +20,7 @@ priority: NN
 task: <short-stable-task-name>
 commit: <10-char-commit-abbrev>
 verdict: pass|fail          (reviewer only, required; it decides the route)
+defects: <type>=<n>[,...]   (reviewer only, optional)
 
 type: note
 to: <role>[,<role>...]
@@ -163,6 +164,7 @@ _VALID_BY_TYPE = {
     ("git_handoff", "task"),
     ("git_handoff", "commit"),
     ("git_handoff", "verdict"),
+    ("git_handoff", "defects"),
     ("note", "type"),
     ("note", "to"),
     ("note", "priority"),
@@ -218,6 +220,29 @@ def _verdict_errors(sender, type_, verdict, recipients, task, plan_dir, route_br
         expected, why = "coder", "verdict 'fail' must be sent to the coder only (rework)"
     if recipients != [expected]:
         return [f"Invalid reviewer route: {why}; got '{','.join(recipients)}'."]
+    return []
+
+
+def parse_defects(value):
+    """{type: count} of a `defects: <type>=<n>[,...]` header, or None when it is
+    malformed."""
+    found = {}
+    for part in value.split(","):
+        match = re.fullmatch(r"\s*([a-z0-9][a-z0-9-]{0,39})=([1-9][0-9]{0,3})\s*", part)
+        if not match or match.group(1) in found:
+            return None
+        found[match.group(1)] = int(match.group(2))
+    return found
+
+
+def _defects_errors(sender, type_, defects):
+    if not defects or type_ != "git_handoff":
+        return ["Header 'defects' is only allowed for git_handoff."] if defects else []
+    if sender != "reviewer":
+        return ["Header 'defects' is only allowed on a git_handoff sent by the reviewer."]
+    if parse_defects(defects) is None:
+        return [f"Header 'defects' must be <type>=<n>[,<type>=<n>...], with each type a lowercase "
+                f"slug listed once and n of at least 1; got '{defects}'."]
     return []
 
 
@@ -339,6 +364,7 @@ def validate(headers, ordered, sender=None, plan_dir=None):
             + note_errors
             + route_errors
             + verdict_errors
+            + _defects_errors(sender, type_, headers.get("defects", ""))
             + plan_errors
         ),
     }
