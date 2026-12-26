@@ -74,12 +74,35 @@ class LaunchMcpTest(unittest.TestCase):
             self.assertIn("-c mcp_servers.jira.enabled=false -c mcp_servers.local-db.enabled=false ", command)
             self.assertNotIn("mcp_servers.docs", command)
 
+    def test_codex_disables_names_a_dotted_path_cannot_hold(self):
+        self.write(self.home / ".codex" / "config.toml",
+                   '[mcp_servers."a.b"]\ncommand = "a"\n[mcp_servers.jira]\ncommand = "j"\n')
+        self.assertIn("""-c 'mcp_servers={"a.b"={enabled=false}}' -c mcp_servers.jira.enabled=false """,
+                      self.command("codex"))
+
+    def test_claude_gets_strict_json_when_mcp_json_has_comments(self):
+        self.write(self.root / "swarmforge" / "mcp.json",
+                   '{\n // mine\n "mcpServers": {"docs": {"command": "d"},},\n}\n')
+        copy = self.root / ".swarmforge" / "mcp.json"
+        self.assertIn(f"--mcp-config={shlex.quote(str(copy))} ", self.command("claude"))
+        self.assertEqual(json.loads(copy.read_text(encoding="utf-8")), {"mcpServers": {"docs": {"command": "d"}}})
+
+    def test_the_kiro_role_file_goes_when_the_role_changes_cli(self):
+        self.write(self.root / "swarmforge" / "constitution.prompt", "c")
+        role_file = self.root / ".kiro" / "agents" / "swarm-role-coder.json"
+        self.command("kiro-cli")
+        self.assertTrue(role_file.is_file())
+        self.command("claude")
+        self.assertFalse(role_file.exists())
+
     def test_opencode_reads_jsonc_and_disables_the_servers_not_allowed(self):
         self.allow("docs")
         self.write(self.home / ".config" / "opencode" / "opencode.jsonc",
                    '{\n // mine\n "mcp": {"docs": {}, "web": {"url": "https://x.dev/mcp"}, /* old */ },\n}\n')
         self.write(self.root / "opencode.json", "{broken")
-        self.assertIn('OPENCODE_CONFIG_CONTENT=\'{"mcp":{"web":{"enabled":false}}}\' ', self.command("opencode"))
+        self.write(self.home / ".opencode" / "opencode.json", '{"mcp": {"dotdir": {}}}')
+        self.assertIn('OPENCODE_CONFIG_CONTENT=\'{"mcp":{"web":{"enabled":false},"dotdir":{"enabled":false}}}\' ',
+                      self.command("opencode"))
 
     def test_pi_drops_extensions_only_when_a_server_must_be_blocked(self):
         self.allow("docs")

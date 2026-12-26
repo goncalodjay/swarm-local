@@ -269,10 +269,22 @@ def _write_agent_instruction(role: str, role_worktree: Path, prompt_file: Path, 
     prompt_file.write_text("\n\n---\n\n".join(sections) + "\n", encoding="utf-8")
 
 
+def _kiro_agent_file(role: str, role_worktree: Path) -> Path:
+    return role_worktree / bank.NATIVE_AGENT_DIRS["kiro-cli"][0] / f"{bank.PREFIX}role-{role}.json"
+
+
+def _remove_kiro_agent(role: str, role_worktree: Path):
+    """What a role left behind when it ran on kiro."""
+    old = _kiro_agent_file(role, role_worktree)
+    if old.is_file() and bank.MARKER in old.read_text(encoding="utf-8", errors="replace"):
+        old.unlink()
+
+
 def _write_kiro_agent(row: RoleRow, prompt_file: Path, allowed_mcp: dict) -> str:
     """The role as a kiro agent, whose prompt is kiro's system prompt. Written
     after the bank, which removes the marked `swarm-*` files. Returns its name."""
-    name = f"{bank.PREFIX}role-{row.role}"
+    path = _kiro_agent_file(row.role, row.worktree_path)
+    name = path.stem
     config = {
         "name": name,
         "description": f"SwarmForge {row.display_name} role ({bank.MARKER})",
@@ -282,10 +294,8 @@ def _write_kiro_agent(row: RoleRow, prompt_file: Path, allowed_mcp: dict) -> str
         "mcpServers": mcp.kiro_servers(row.worktree_path, allowed_mcp),
         "resources": ["skill://.kiro/skills/**/SKILL.md"],
     }
-    folder = row.worktree_path / bank.NATIVE_AGENT_DIRS["kiro-cli"][0]
-    folder.mkdir(parents=True, exist_ok=True)
-    (folder / f"{name}.json").write_text(
-        json.dumps(config, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(config, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     return name
 
 
@@ -312,6 +322,8 @@ def build_launch_command(ctx, index: int, row: RoleRow, session: SessionPlan | N
                              subagent_model(ctx.config_file, agent))
     swarmforge_dir = ctx.config_file.parent
     allowed_mcp = mcp.allowed_servers(swarmforge_dir)
+    if agent != "kiro-cli":
+        _remove_kiro_agent(role, role_worktree)
 
     # Resolve the agent binary at launch time so the herdr pane does not
     # depend on the shell's PATH inheriting the caller's env.
@@ -401,7 +413,8 @@ def build_launch_command(ctx, index: int, row: RoleRow, session: SessionPlan | N
         mcp_args = "--strict-mcp-config "
         if allowed_mcp:
             # With `=`: the flag takes several values and would swallow the prompt.
-            mcp_args += f"--mcp-config={shell_quote(str(swarmforge_dir / mcp.ALLOWED_FILE))} "
+            allowed_file = mcp.claude_config(swarmforge_dir, ctx.state_dir, allowed_mcp)
+            mcp_args += f"--mcp-config={shell_quote(str(allowed_file))} "
         agent_cmd = (
             f"{agent_bin} {session_args}{mcp_args}{web_access_args(row, team_)}"
             f"--append-system-prompt-file {shell_quote(str(prompt_file))} "
@@ -419,8 +432,8 @@ def build_launch_command(ctx, index: int, row: RoleRow, session: SessionPlan | N
         session_args = f"{shell_quote(session.session_id)} " if resuming else ""
         # A shim cannot take the long prompt: it stays in the first message.
         instructions = "" if shim else f'-c "developer_instructions=$(<{shell_quote(str(prompt_file))})" '
-        mcp_args = "".join(f"-c mcp_servers.{name}.enabled=false "
-                           for name in mcp.codex_blocked(role_worktree, allowed_mcp))
+        mcp_args = "".join(f"-c {shell_quote(value)} " for value in
+                           mcp.codex_overrides(mcp.codex_blocked(role_worktree, allowed_mcp)))
         agent_cmd = (
             f"{CODEX_TERM_TRAP} && "
             f"{agent_bin} {'resume ' if resuming else ''}--no-daemon -c {shell_quote(trust)} "

@@ -54,7 +54,7 @@ def _toml_server_names(path: Path) -> list[str]:
             return list(_servers(tomllib.loads(text), "mcp_servers"))
         except ValueError:
             return []
-    header = r"""(?m)^[ \t]*\[[ \t]*mcp_servers[ \t]*\.[ \t]*(?:"([^"]+)"|'([^']+)'|([A-Za-z0-9_-]+))[ \t]*[\].]"""
+    header = r"""(?m)^[ \t]*\[[ \t]*mcp_servers[ \t]*\.[ \t]*(?:"([^"\\]+)"|'([^']+)'|([A-Za-z0-9_-]+))[ \t]*[\].]"""
     return list(dict.fromkeys("".join(groups) for groups in re.findall(header, text)))
 
 
@@ -69,20 +69,44 @@ def allowed_servers(swarmforge_dir: Path) -> dict:
     return {name: spec for name, spec in servers.items() if isinstance(spec, dict)}
 
 
+def claude_config(swarmforge_dir: Path, state_dir: Path, allowed: dict) -> Path:
+    """The file for claude's `--mcp-config`, which only reads strict JSON: a
+    clean copy when mcp.json is not exactly what was understood from it."""
+    source = Path(swarmforge_dir) / ALLOWED_FILE
+    try:
+        if json.loads(source.read_text(encoding="utf-8"))["mcpServers"] == allowed:
+            return source
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+    copy = Path(state_dir) / ALLOWED_FILE
+    copy.write_text(json.dumps({"mcpServers": allowed}, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    return copy
+
+
 def codex_blocked(project: Path, allowed: dict) -> list[str]:
-    """Servers to disable with `-c`. Only files codex loads count: it rejects an
+    """Servers to disable. Only files codex loads count: it rejects an
     override for a server it has no definition of."""
     names = []
     for config in (_home("CODEX_HOME", ".codex") / "config.toml", Path(project) / ".codex" / "config.toml"):
         names += _toml_server_names(config)
-    # A `-c` path splits on dots, and codex only accepts these names anyway.
-    return [n for n in dict.fromkeys(names) if n not in allowed and re.fullmatch(r"[A-Za-z0-9_-]+", n)]
+    return [n for n in dict.fromkeys(names) if n not in allowed]
+
+
+def codex_overrides(names: list[str]) -> list[str]:
+    """The `-c` values that disable those servers. A `-c` path splits on dots
+    and takes no quotes, so other names go in one inline table, which codex
+    merges; it goes first because it replaces what earlier `-c` set."""
+    plain = [n for n in names if re.fullmatch(r"[A-Za-z0-9_-]+", n)]
+    odd = ",".join(f"{json.dumps(n, ensure_ascii=False)}={{enabled=false}}" for n in names if n not in plain)
+    table = [f"mcp_servers={{{odd}}}"] if odd else []
+    return table + [f"mcp_servers.{n}.enabled=false" for n in plain]
 
 
 def opencode_blocked(project: Path, allowed: dict) -> list[str]:
     global_dir = _home("XDG_CONFIG_HOME", ".config") / "opencode"
     files = [global_dir / name for name in ("opencode.json", "opencode.jsonc", "config.json")]
-    files += [folder / name for folder in (Path(project), Path(project) / ".opencode")
+    # ~/.opencode is loaded too, not only the XDG folder.
+    files += [folder / name for folder in (Path.home() / ".opencode", Path(project), Path(project) / ".opencode")
               for name in ("opencode.json", "opencode.jsonc")]
     names = []
     for config in files:
@@ -117,7 +141,8 @@ def kiro_servers(project: Path, allowed: dict) -> dict:
     own = {}
     for base in (Path.home(), Path(project)):
         own.update(_servers(_read_json(base / ".kiro" / "settings" / "mcp.json")))
-    return {name: own.get(name, spec) for name, spec in allowed.items() if own.get(name, spec)}
+    found = {name: own[name] if isinstance(own.get(name), dict) else spec for name, spec in allowed.items()}
+    return {name: spec for name, spec in found.items() if spec}
 
 
 def _hermes_server_names(path: Path) -> list[str]:
