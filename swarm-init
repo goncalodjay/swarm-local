@@ -46,8 +46,9 @@ git clone, package installation, or update check is performed.
 --team 4|2 the agent team (asked in the menu when omitted):
   4  specifier, coder, reviewer and architect, each with a narrow job.
   2  specifier (specification + implementation) and reviewer (review +
-     architecture + security); both can launch the swarm-coder and
-     swarm-architect subagents. --update keeps the team the project has.
+     architecture + security), with the swarm-coder, swarm-feature-reviewer,
+     swarm-breaker and swarm-architect subagents. --update keeps the team the
+     project has.
 --claude-config DIR  the Claude account of this project (e.g. ~/.claude-trabajo):
      every claude agent starts and resumes with CLAUDE_CONFIG_DIR=DIR. Saved
      as `claude_config_dir DIR` in swarmforge/swarmforge.conf. A fresh install
@@ -279,8 +280,8 @@ choose_team() {
     mprintf '%sElige cuántos agentes forman el swarm:%s\n' "$BOLD" "$RESET"
     mprintf '  1) 4 agentes: specifier, coder, reviewer y architect, cada uno con una tarea acotada.\n'
     mprintf '  2) 2 agentes: specifier (especifica e implementa) y reviewer (revisa, arquitectura\n'
-    mprintf '     y seguridad). Cada uno itera con más autonomía y puede lanzar los subagentes\n'
-    mprintf '     swarm-coder y swarm-architect en un contexto limpio.\n'
+    mprintf '     y seguridad). Cada uno itera con más autonomía y puede lanzar subagentes en un\n'
+    mprintf '     contexto limpio: swarm-coder, swarm-feature-reviewer, swarm-breaker y swarm-architect.\n'
     read -r -p "Equipo [1-2] (Enter para 4 agentes): " selection
     case "${selection:-1}" in
     1) printf '4'; return ;;
@@ -1445,6 +1446,8 @@ config_file="$TARGET/swarmforge/swarmforge.conf"
 # Supported agents: claude, codex, copilot, grok, hermes, kiro-cli, opencode, pi.
 # Extra arguments are interpreted by the selected agent CLI.
 # Optional: claude_config_dir <dir> = the Claude account (CLAUDE_CONFIG_DIR) of every claude agent.
+# Optional: subagent_model <agent-cli> <model> = the model of that CLI's subagents
+# (default: sonnet for claude, the role's model for the rest; inherit = the role's).
 EOF
   printf '%s\n' "${CONFIG_LINES[@]}"
 } >"$config_file"
@@ -1465,7 +1468,7 @@ mprintf '%sInstalación completada%s\n' "$BOLD" "$RESET"
 mprintf 'SwarmForge local instalado en %s\n' "$TARGET"
 mprintf 'Lenguajes configurados: %s\n' "$LANGUAGES"
 if [[ "$TEAM" == "2" ]]; then
-  mprintf 'Equipo: 2 agentes (specifier + coder, reviewer + architect) con los subagentes swarm-coder y swarm-architect\n'
+  mprintf 'Equipo: 2 agentes (specifier + coder, reviewer + architect) con los subagentes swarm-coder, swarm-feature-reviewer, swarm-breaker y swarm-architect\n'
 else
   mprintf 'Equipo: 4 agentes (specifier, coder, reviewer, architect)\n'
 fi

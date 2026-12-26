@@ -70,6 +70,27 @@ def claude_config_dir(config_file: Path) -> Path | None:
     return Path(found).expanduser()
 
 
+SUBAGENT_MODEL_DIRECTIVE = "subagent_model"
+# What a CLI's subagents run on when swarmforge.conf says nothing; the CLIs not
+# listed inherit the role's model.
+DEFAULT_SUBAGENT_MODELS = {"claude": "sonnet"}
+
+
+def subagent_model(config_file: Path, agent: str) -> str:
+    """The model of `agent`'s native subagents: its `subagent_model <agent>
+    <model>` line of swarmforge.conf. "" (also for `inherit`) is the role's."""
+    found = DEFAULT_SUBAGENT_MODELS.get(agent, "")
+    try:
+        text = Path(config_file).read_text(encoding="utf-8")
+    except OSError:
+        text = ""
+    for raw in text.splitlines():
+        fields = raw.split()
+        if len(fields) >= 3 and fields[0] == SUBAGENT_MODEL_DIRECTIVE and fields[1].lower() == agent:
+            found = fields[2]
+    return "" if found == "inherit" else found
+
+
 def parse_config(ctx) -> list[RoleRow]:
     if not ctx.config_file.exists():
         fail(f"Config not found at {ctx.config_file}")
@@ -86,7 +107,7 @@ def parse_config(ctx) -> list[RoleRow]:
         line = raw_line.strip()
         if not line or line.startswith("#"):
             continue
-        if line.split(None, 1)[0] == CLAUDE_CONFIG_DIRECTIVE:
+        if line.split(None, 1)[0] in (CLAUDE_CONFIG_DIRECTIVE, SUBAGENT_MODEL_DIRECTIVE):
             continue
         fields = line.split()
         if len(fields) < 4:

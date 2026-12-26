@@ -6,14 +6,21 @@ import shutil
 from pathlib import Path
 
 from . import bank
+from . import mcp
 from . import team
-from .config import AGENT_WINDOW, RoleRow, claude_config_dir
+from .config import AGENT_WINDOW, RoleRow, claude_config_dir, subagent_model
 from .env import UTF8_ENV, shell_quote
 from .sessions import RESUME_PROMPT, SessionPlan
 
 
 # An agent that fails within this long of its launch never really started.
 FAILED_START_S = 60
+
+# First message of a fresh session whose CLI already got the role prompt.
+START_PROMPT = (
+    "Your role instructions are already loaded. Run ready_for_next and follow its "
+    "output; on NO_TASK, follow the startup steps of your role."
+)
 
 PROMPT_POINTER = (
     "Your full operating instructions are in the file {path}. "
@@ -116,11 +123,9 @@ esac
 _OPENCODE_CONFIG_FLAGS = {"--model": "model", "-m": "model", "--agent": "default_agent"}
 
 
-def _opencode_args(row: RoleRow) -> tuple[str, str]:
+def _opencode_args(row: RoleRow, blocked_mcp=()) -> tuple[str, str]:
     """Split a role's extra args into (env prefix, remaining TUI flags)."""
-    if not row.extra_args:
-        return "", ""
-    tokens = shlex.split(row.extra_args)
+    tokens = shlex.split(row.extra_args or "")
     config: dict[str, str] = {}  # values are plain strings: model, agent, permission
     rest: list[str] = []
     i = 0
@@ -140,6 +145,8 @@ def _opencode_args(row: RoleRow) -> tuple[str, str]:
         # --auto alone leaves some prompts (external dirs, edits); the inline
         # config makes "allow" the rule for every tool, resumed or not.
         config["permission"] = "allow"
+    if blocked_mcp:
+        config["mcp"] = {name: {"enabled": False} for name in blocked_mcp}
     env = (
         f"OPENCODE_CONFIG_CONTENT={shell_quote(json.dumps(config, separators=(',', ':')))} "
         if config else ""
@@ -199,6 +206,15 @@ def web_access_args(row: RoleRow, team_: str = team.QUAD) -> str:
     return ""
 
 
+def wave_access_args(row: RoleRow, ctx, team_: str) -> str:
+    """Let the duo's roles edit the worktrees of a feature group
+    (.worktrees/wave-N), which are outside their own. With `=`: claude's flag
+    takes several values and would swallow the prompt."""
+    if team_ != team.DUO or row.agent not in ("claude", "codex"):
+        return ""
+    return f"--add-dir={shell_quote(str(Path(ctx.working_dir) / '.worktrees'))} "
+
+
 def _grok_wants_auto_approve(row: RoleRow) -> bool:
     args = row.extra_args
     if not args:
@@ -218,7 +234,8 @@ def _grok_permission_prefix(row: RoleRow) -> str:
     return "--permission-mode acceptEdits "
 
 
-def _write_agent_instruction(role: str, role_worktree: Path, prompt_file: Path, agent: str = ""):
+def _write_agent_instruction(role: str, role_worktree: Path, prompt_file: Path, agent: str = "",
+                             model: str = ""):
     # Inline the constitution, its articles, and the role prompt instead of
     # telling the agent to go read them: every role otherwise burns its first
     # turn on the same fixed set of file reads before it can do anything.
@@ -250,7 +267,7 @@ def _write_agent_instruction(role: str, role_worktree: Path, prompt_file: Path, 
     if role_file.exists():
         sections.append(role_file.read_text(encoding="utf-8"))
 
-    bank_section = bank.load_role(swarmforge_dir / "bank", role_worktree, role, agent)
+    bank_section = bank.load_role(swarmforge_dir / "bank", role_worktree, role, agent, model)
     if bank_section:
         sections.append(bank_section)
 
@@ -261,12 +278,43 @@ def _write_agent_instruction(role: str, role_worktree: Path, prompt_file: Path, 
     prompt_file.write_text("\n\n---\n\n".join(sections) + "\n", encoding="utf-8")
 
 
+def _kiro_agent_file(role: str, role_worktree: Path) -> Path:
+    return role_worktree / bank.NATIVE_AGENT_DIRS["kiro-cli"][0] / f"{bank.PREFIX}role-{role}.json"
+
+
+def _remove_kiro_agent(role: str, role_worktree: Path):
+    """What a role left behind when it ran on kiro."""
+    old = _kiro_agent_file(role, role_worktree)
+    if old.is_file() and bank.MARKER in old.read_text(encoding="utf-8", errors="replace"):
+        old.unlink()
+
+
+def _write_kiro_agent(row: RoleRow, prompt_file: Path, allowed_mcp: dict) -> str:
+    """The role as a kiro agent, whose prompt is kiro's system prompt. Written
+    after the bank, which removes the marked `swarm-*` files. Returns its name."""
+    path = _kiro_agent_file(row.role, row.worktree_path)
+    name = path.stem
+    config = {
+        "name": name,
+        "description": f"SwarmForge {row.display_name} role ({bank.MARKER})",
+        "prompt": f"file://{prompt_file.as_posix()}",
+        "tools": ["*"],
+        "includeMcpJson": False,
+        "mcpServers": mcp.kiro_servers(row.worktree_path, allowed_mcp),
+        "resources": ["skill://.kiro/skills/**/SKILL.md"],
+    }
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(config, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    return name
+
+
 def build_launch_command(ctx, index: int, row: RoleRow, session: SessionPlan | None = None) -> str:
     """Shell command that starts a role's agent in its pane.
 
-    `session` names the backend session (see sessions.py). A fresh session
-    gets the full constitution and role prompt as its first message; a
-    resumed one already has it and only gets the short mail wake-up."""
+    `session` names the backend session (see sessions.py). The constitution and
+    role prompt go in the system layer where the CLI has one, and then the
+    first message only starts the work; otherwise a fresh session gets them as
+    that message. A resumed session only gets the short mail wake-up."""
     role = row.role
     agent = row.agent
     display = row.display_name
@@ -279,7 +327,12 @@ def build_launch_command(ctx, index: int, row: RoleRow, session: SessionPlan | N
     prompt_file = ctx.prompts_dir / f"{role}.md"
     team_ = team.team_of_conf(ctx.config_file)
 
-    _write_agent_instruction(role, role_worktree, prompt_file, agent)
+    _write_agent_instruction(role, role_worktree, prompt_file, agent,
+                             subagent_model(ctx.config_file, agent))
+    swarmforge_dir = ctx.config_file.parent
+    allowed_mcp = mcp.allowed_servers(swarmforge_dir)
+    if agent != "kiro-cli":
+        _remove_kiro_agent(role, role_worktree)
 
     # Resolve the agent binary at launch time so the herdr pane does not
     # depend on the shell's PATH inheriting the caller's env.
@@ -290,7 +343,8 @@ def build_launch_command(ctx, index: int, row: RoleRow, session: SessionPlan | N
     # .cmd/.bat shim (npm installs on Windows) runs through cmd.exe, which
     # rejects command lines over 8191 chars; the prompt is far larger, so such
     # agents get a short instruction pointing at the prompt file instead.
-    if is_cmd_shim(resolved_bin):
+    shim = is_cmd_shim(resolved_bin)
+    if shim:
         inline_prompt = shell_quote(PROMPT_POINTER.format(path=prompt_file))
     else:
         inline_prompt = f'"$(<{shell_quote(str(prompt_file))})"'
@@ -338,7 +392,11 @@ def build_launch_command(ctx, index: int, row: RoleRow, session: SessionPlan | N
         if account_dir is not None:
             account = to_msys_path(account_dir) if on_windows else str(account_dir)
             base = f"export CLAUDE_CONFIG_DIR={shell_quote(account)} && " + base
-    if not resuming:
+        # The connectors of the claude.ai account are MCP servers too.
+        base += "export ENABLE_CLAUDEAI_MCP_SERVERS=false && "
+    # These read the prompt file on a resume too.
+    system_prompt_file = agent in ("claude", "kiro-cli", "pi") or (agent == "codex" and not shim)
+    if system_prompt_file or not resuming:
         # Fail loudly rather than start the agent with an empty prompt. Uses
         # only shell builtins so it works when the pane's PATH lacks coreutils.
         pf = shell_quote(str(prompt_file))
@@ -347,10 +405,12 @@ def build_launch_command(ctx, index: int, row: RoleRow, session: SessionPlan | N
             f"echo \"swarmforge: prompt file missing or empty: \"{pf} >&2; exit 1; fi && "
         )
 
-    first_message = (
-        shell_quote(RESUME_PROMPT) if resuming
-        else inline_prompt
-    )
+    if resuming:
+        first_message = shell_quote(RESUME_PROMPT)
+    elif system_prompt_file or agent == "grok":
+        first_message = shell_quote(START_PROMPT)
+    else:
+        first_message = inline_prompt
 
     if agent == "claude":
         if session is None:
@@ -359,8 +419,14 @@ def build_launch_command(ctx, index: int, row: RoleRow, session: SessionPlan | N
             session_args = f"--resume {shell_quote(session.session_id)} "
         else:
             session_args = f"--session-id {shell_quote(session.session_id)} "
+        mcp_args = "--strict-mcp-config "
+        if allowed_mcp:
+            # With `=`: the flag takes several values and would swallow the prompt.
+            allowed_file = mcp.claude_config(swarmforge_dir, ctx.state_dir, allowed_mcp)
+            mcp_args += f"--mcp-config={shell_quote(str(allowed_file))} "
         agent_cmd = (
-            f"{agent_bin} {session_args}{web_access_args(row, team_)}"
+            f"{agent_bin} {session_args}{mcp_args}{web_access_args(row, team_)}"
+            f"{wave_access_args(row, ctx, team_)}"
             f"--append-system-prompt-file {shell_quote(str(prompt_file))} "
             f"--permission-mode acceptEdits -n {shell_quote(f'SwarmForge {display}')} "
             f"{_extra_args_prefix(row)}"
@@ -374,10 +440,15 @@ def build_launch_command(ctx, index: int, row: RoleRow, session: SessionPlan | N
         # approvals across a resume, so the configured args go in every time.
         trust = codex_trust_config(role_worktree, ctx.working_dir)
         session_args = f"{shell_quote(session.session_id)} " if resuming else ""
+        # A shim cannot take the long prompt: it stays in the first message.
+        instructions = "" if shim else f'-c "developer_instructions=$(<{shell_quote(str(prompt_file))})" '
+        mcp_args = "".join(f"-c {shell_quote(value)} " for value in
+                           mcp.codex_overrides(mcp.codex_blocked(role_worktree, allowed_mcp)))
         agent_cmd = (
             f"{CODEX_TERM_TRAP} && "
             f"{agent_bin} {'resume ' if resuming else ''}--no-daemon -c {shell_quote(trust)} "
-            f"-C {shell_quote(str(role_worktree))} {web_access_args(row, team_)}"
+            f"-C {shell_quote(str(role_worktree))} {instructions}{mcp_args}{web_access_args(row, team_)}"
+            f"{wave_access_args(row, ctx, team_)}"
             f"{_extra_args_prefix(row)}{session_args}{first_message}"
         )
     elif agent == "copilot":
@@ -393,10 +464,10 @@ def build_launch_command(ctx, index: int, row: RoleRow, session: SessionPlan | N
             f"{_grok_permission_prefix(row)}"
             f"{_extra_args_prefix(row)}"
             f'--rules {inline_prompt} '
-            f'--verbatim {inline_prompt}'
+            f'--verbatim {first_message}'
         )
     elif agent == "opencode":
-        config_env, flags = _opencode_args(row)
+        config_env, flags = _opencode_args(row, mcp.opencode_blocked(role_worktree, allowed_mcp))
         # A resume continues the session recorded for this feature: it already
         # holds the constitution and role prompt, so only the wake-up is sent.
         session_args = f"--session {shell_quote(session.session_id)} " if resuming else ""
@@ -430,24 +501,23 @@ def build_launch_command(ctx, index: int, row: RoleRow, session: SessionPlan | N
         # (verified in `kiro-cli chat --help`). kiro keeps neither the model
         # nor --trust-all-tools in a session, so a resume re-applies the
         # configured extra args or it would ask permission for every command.
-        if resuming:
-            agent_cmd = (
-                f"{agent_bin} chat --resume-id {shell_quote(session.session_id)} "
-                f"{web_access_args(row, team_)}{_extra_args_prefix(row)}{first_message}"
-            )
-        else:
-            agent_cmd = (
-                f"{agent_bin} chat {web_access_args(row, team_)}{_extra_args_prefix(row)}"
-                f'{inline_prompt}'
-            )
+        kiro_agent = shell_quote(_write_kiro_agent(row, prompt_file, allowed_mcp))
+        session_args = f"--resume-id {shell_quote(session.session_id)} " if resuming else ""
+        agent_cmd = (
+            f"{agent_bin} chat {session_args}--agent {kiro_agent} "
+            f"{web_access_args(row, team_)}{_extra_args_prefix(row)}{first_message}"
+        )
     elif agent == "pi":
         session_args = (
             f"--session-id {shell_quote(session.session_id)} "
             if session is not None else ""
         )
+        mcp_args = "".join(f"{shell_quote(a)} " for a in mcp.pi_args(role_worktree, allowed_mcp))
         agent_cmd = (
             f"{agent_bin} --name {shell_quote(f'SwarmForge {display}')} "
-            f"{session_args}--no-context-files {_extra_args_prefix(row)}"
+            f"{session_args}--no-context-files "
+            f"--append-system-prompt {shell_quote(str(prompt_file))} "
+            f"{mcp_args}{_extra_args_prefix(row)}"
             f"{first_message}"
         )
     else:

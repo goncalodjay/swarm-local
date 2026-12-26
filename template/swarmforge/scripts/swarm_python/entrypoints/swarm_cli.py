@@ -9,7 +9,7 @@ import os
 import subprocess
 from dataclasses import replace
 
-from swarm_python import agent_state
+from swarm_python import agent_state, mcp
 from swarm_python.ansi import BOLD, CYAN, GREEN, RED, RESET, YELLOW
 from swarm_python.config import AGENT_WINDOW, RoleRow, claude_config_dir, parse_config
 from swarm_python.deps import (
@@ -150,6 +150,16 @@ def check_claude_account(config_file, roles, environ=None):
     return None
 
 
+def warn_unblockable_mcp(ctx, roles):
+    """Say which MCP servers will reach the agents of a CLI that cannot block them."""
+    allowed = mcp.allowed_servers(ctx.config_file.parent)
+    for agent in sorted({r.agent for r in roles} & set(mcp.UNBLOCKABLE_AGENTS)):
+        servers = mcp.unblockable_servers(agent, ctx.working_dir, allowed)
+        if servers:
+            print(f"{YELLOW}Aviso: {agent} no permite bloquear servidores MCP al arrancar; sus agentes "
+                  f"tendrán: {', '.join(servers)}. Quítalos de su configuración si no los quieres.{RESET}")
+
+
 def report_toolchain(ctx):
     """Execute-check the bundled Gherkin tools, warn about unusable ones and leave
     the result in `.swarmforge/toolchain-check.txt` for the specifier to read.
@@ -230,6 +240,7 @@ def run_main(root: str, open_tui: bool = True):
     account_error = check_claude_account(ctx.config_file, roles)
     if account_error:
         fail(account_error)
+    warn_unblockable_mcp(ctx, roles)
     for target, outcome in ensure_herdr_integrations({r.agent for r in roles}):
         if outcome == "installed":
             print(f"{GREEN}Integración de herdr instalada para {target}: su estado (trabajando, "
