@@ -13,6 +13,9 @@
  * So: resolve the packages that exist, and stub the ones that do not. A
  * stub can only be reached on a platform the binary was not built for, and
  * it throws a clear message if that ever happens.
+ *
+ * SWARM_TUI_TARGET (e.g. `bun-darwin-arm64`) builds for another platform. Its
+ * native package must be installed first: `bun install --os darwin --cpu arm64`.
  */
 
 import path from "node:path";
@@ -44,10 +47,17 @@ const stubUninstalledNativeTargets: BunPlugin = {
 
 const outfile = path.join(import.meta.dir, "dist", "swarm-tui");
 
+const target = process.env.SWARM_TUI_TARGET as Bun.Build.CompileTarget | undefined;
+
+// A stub for the platform being built would only fail on the user's machine.
+if (target) {
+  Bun.resolveSync(`@opentui/core-${target.replace(/^bun-/, "")}`, import.meta.dir);
+}
+
 const result = await Bun.build({
   entrypoints: [path.join(import.meta.dir, "main.ts")],
   plugins: [stubUninstalledNativeTargets],
-  compile: { outfile },
+  compile: target ? { outfile, target } : { outfile },
 });
 
 if (!result.success) {

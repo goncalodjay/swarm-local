@@ -28,7 +28,7 @@ Un tag `vX.Y.Z` igual a `VERSION` dispara `.github/workflows/release.yml`, que p
 | `swarm-tui-<os>-<arch>.bin` (+ `.sha256`) | la TUI sola (para `install_swarm.sh` y para instalaciones de rama) |
 | `manifest.json`, `VERSION` | índice con hashes |
 
-Plataformas: `linux-x64`, `linux-arm64`, `darwin-arm64`, `darwin-x64`, `windows-x64`. El workflow compila el toolchain Go para todas en un job (cross-compile) y la TUI con Bun en un runner nativo por plataforma (OpenTUI necesita su paquete nativo).
+Plataformas: `linux-x64`, `linux-arm64`, `darwin-arm64`, `darwin-x64`, `windows-x64`. El workflow compila el toolchain Go para todas en un job (cross-compile) y la TUI con Bun en un runner nativo por plataforma (OpenTUI necesita su paquete nativo). La excepción es `darwin-arm64`, que se compila desde un Mac con Intel (`SWARM_TUI_TARGET=bun-darwin-arm64`), porque los runners de Apple Silicon de GitHub suelen no estar disponibles.
 
 Sin releases publicadas, `install.sh` instala la rama por defecto desde `codeload.github.com` y compila la TUI con Bun en la máquina (una vez por versión).
 
