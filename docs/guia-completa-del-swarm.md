@@ -701,11 +701,15 @@ Al lanzar un rol pasan dos cosas:
 | Rol | Skills | Subagente |
 |---|---|---|
 | specifier | `how`, `principle-exhaust-the-design-space`, `latest-practices`, `modern-web-guidance` | `swarm-repo-explorer` |
-| coder | `behavior-tests`, `no-comments`, `principle-make-operations-idempotent` | `swarm-comment-critic` |
+| coder | `behavior-tests`, `no-comments`, `principle-make-operations-idempotent` | |
 | reviewer | `blast-radius`, `principle-fix-root-causes` | |
 | architect | `security-audit`, `latest-practices`, `modern-web-guidance` | |
 
-Solo el specifier y el architect investigan en la web, y solo a ellos se les preaprueba el acceso. El specifier escribe lo que encuentra en la especificación de cada feature, porque el coder y el reviewer trabajan solo con lo que está escrito.
+Esa tabla es la del equipo de 4. El equipo de 2 suma las skills `real-run` y `critical-properties` y los subagentes `swarm-coder`, `swarm-feature-reviewer`, `swarm-breaker` (opcional) y `swarm-architect` (solo arquitectura). Cada subagente recibe solo su encargo, nunca la constitución. Su modelo se fija con `subagent_model <cli> <modelo>` en `swarmforge.conf`; sin la línea, los de `claude` usan `sonnet`, los demás heredan el del rol y `inherit` lo desactiva.
+
+Los agentes arrancan sin tus servidores MCP: solo se permiten los de `swarmforge/mcp.json` (`{"mcpServers": {...}}`). En `hermes`, `copilot` y `grok` no se pueden bloquear y `./swarm` lo advierte; el detalle por CLI está en el [README](../README.md#subagentes-modelos-y-mcp).
+
+En el equipo de 4, solo el specifier y el architect investigan en la web, y solo a ellos se les preaprueba el acceso. El specifier escribe lo que encuentra en la especificación de cada feature, porque el coder y el reviewer trabajan solo con lo que está escrito.
 
 Para sumar una skill: crear su carpeta en `template/swarmforge/bank/skills/`, agregar la línea en `assignments.tsv` y copiar ambos a `swarmforge/bank/`. `swarm-init --update` reemplaza el banco entero.
 
@@ -839,7 +843,7 @@ Es una guía para dimensionar **código de producción por feature**. No es un l
 
 La implementación avisa sobre tamaño y alcance, pero no rechaza automáticamente una entrega por superar 400 líneas.
 
-`compute_metrics()` suma líneas agregadas y eliminadas del diff. No mide solamente crecimiento neto. Excluye ciertos tests, lockfiles y Markdown de `docs/`; sigue siendo una heurística.
+`compute_metrics()` suma líneas agregadas y eliminadas del diff. No mide solamente crecimiento neto. Excluye ciertos tests, lockfiles, Markdown de `docs/` y archivos de datos (`.json`, `.yaml`, `.csv`, `.svg`...); sigue siendo una heurística.
 
 `allowed_paths` es una guía de alcance y reporte, **no un sandbox de filesystem**.
 
@@ -861,6 +865,17 @@ No concatena las especificaciones de las otras features ni todo `decisions.md` p
 
 Esto reduce contexto, pero **no es una barrera de acceso**: los agentes corren como el mismo usuario y pueden leer archivos. “El coder solo ve su slice” describe la salida del helper, no una ACL.
 
+### 10.7 Grupos en paralelo, `plan status`, defectos y pendientes
+
+El campo opcional `"group"` de una feature junta hasta 3 features seguidas, sin dependencias entre sí y con `allowed_paths` disjuntos. Solo el equipo de 2 las construye en paralelo; sin `group`, cada feature es un grupo de una.
+
+- `swarm-kura plan start <id>` inicia las pendientes del grupo sobre el mismo commit base, cada una en `.worktrees/wave-N` (un grupo de una usa el worktree del specifier).
+- Hay un handoff por feature. El swarm los retiene hasta que ninguna del grupo está en `coding`; el reviewer los recibe juntos, con `work_in <carpeta> <commit>` en vez de `merge_and_process`, y responde un veredicto por feature. Un `fail` devuelve solo esa.
+- El siguiente grupo empieza cuando todos los PR del actual están mergeados.
+- `swarm-kura plan status` muestra el grupo actual con sus mergeadas, por feature estado, id, PR, líneas, worktree y defectos, y el grupo siguiente.
+- El header opcional `defects: <tipo>=<n>,...` del reviewer queda guardado en la feature. Las lecciones van a Engram en `lessons/<tipo>`.
+- Los `## Pendientes` de cada handoff se juntan en `.swarmforge/backlog.md`.
+
 ## 11. Aprobación humana y controles de integridad
 
 ### 11.1 Comandos de aceptación de la especificación
@@ -877,6 +892,8 @@ Desde tu terminal, fuera del agente:
 `validate` detecta campos faltantes, ids duplicados, dependencias inexistentes o cíclicas, criterios vacíos, Markdown faltante, decisiones insuficientes y secciones incompletas.
 
 `approve` valida y registra la aprobación. No es un botón verbal: decirle al modelo “sí, aprobado” no produce por sí solo el registro de aprobación.
+
+Si `origin` es de GitHub, `plan approve` comprueba antes que `gh` esté instalado, con sesión y con permiso de push; si no, explica cómo arreglarlo y no aprueba. Sin red solo avisa, y `--skip-gh-check` lo saltea.
 
 ### 11.2 Cómo distingue persona y agente
 
@@ -1147,7 +1164,7 @@ inbox/in_process/batch_<fecha>_<secuencia>/
 
 Imprime un `BATCH` y sus `BATCH_ITEM` en orden.
 
-“Batch” no significa que el plan ejecute múltiples features simultáneas. Es una modalidad de consumo de mensajes, no un permiso para violar la secuencialidad del plan.
+“Batch” es una modalidad de consumo de mensajes, no un permiso para saltarse el orden del plan. El equipo de 4 trabaja una feature a la vez. En el equipo de 2, el reviewer recibe en un `BATCH` los handoffs de un grupo (10.7).
 
 ### 14.3 Cerrar el mensaje actual
 

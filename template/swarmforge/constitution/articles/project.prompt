@@ -10,6 +10,7 @@
 - Third-party language analysis tools and project dependencies (pytest, coverage, radon, pylint, mutmut, jscpd, npm/pip packages, etc.) may be installed when a task requires them and the user grants permission. Before installing, state the exact install command and ask the user. Do not auto-install.
 - Prefer installing into the project's local environment (project venv, pyproject.toml, package.json) when one exists. Ask which tool manager to use if it is unclear.
 - If the user declines, stop and report the missing tool instead of skipping the check silently.
+- Exception: a linter and a type checker may be added as development dependencies of the project without asking, in the plan's first feature.
 
 ## Nothing of the Swarm Is Published
 - The project's history holds only the project. Never commit, push or put in a PR: `.swarmforge/`, `.worktrees/`, `swarmforge/`, `features/` and `acceptance/` at the root, `swarm`, `swarm.cmd`, or any mention of the swarm in `.gitignore`. They are excluded locally through `.git/info/exclude`, a local pre-commit guard refuses them, and the swarm refuses to publish a commit that contains them.
@@ -46,6 +47,18 @@ specifier: merge into working branch, NO commit/push, wait for user review
 - Every role may send work to the coder. Only the specifier closes a feature.
 - Before every handoff to the coder, the specifier syncs with the remote: `git fetch origin --prune`, then `git pull --ff-only` on the base branch, and uses `git rev-parse --short=10 HEAD` as `commit:`. The swarm rejects a commit that is behind the base branch. If the pull cannot fast-forward, the specifier stops and tells the user instead of sending a stale commit.
 - A handoff reaching the specifier from the architect means the feature is finished. The swarm itself (code, not an agent) publishes the final commit as a pull request for the user to review, detects the merge, syncs the worktrees and dispatches the next feature. The swarm never merges a pull request and never pushes to the base branch; the user does the merge.
+
+## Review Once
+- If the feature meets the spec, approve it without touching anything. Finding no defects is a normal result.
+- A defect is behavior that breaks the spec, breaks something else, or opens a security hole. Taste, names and optional refactors are not. Fix every real defect.
+- Each check runs once. After a fix, run only what covers the fix.
+
+## Acceptance Pipeline
+- Use the project's established Gherkin acceptance format and locally supplied acceptance commands when Gherkin acceptance tests are present.
+- `gherkin-parser` and `gherkin-mutator`, when used, must already be locally available. Do not fetch or build them from a remote source; report a missing command and ask the user how to proceed.
+- Project-specific acceptance pipeline components are the acceptance entrypoint generator, acceptance runtime, project step handlers, runner adapter, and convenience scripts. All of them, and the `.feature` files, live in `.swarmforge/acceptance/` of the worktree and are never committed.
+- Gherkin acceptance mutation means running `gherkin-mutator` to mutate Gherkin example values. Its runs must report periodic progress so agents can tell long work from a hang. Do not edit its manifests by hand, and keep it, like language mutation, apart from property tests.
+- Run acceptance generation and acceptance tests sequentially, and do not run whole-suite language tests concurrently with acceptance generation.
 
 ## Specifications
 - A requested module is split by the specifier into sequential features recorded in the feature plan (`.swarmforge/plan/`): `plan.json`, `decisions.md` (the record of the interview), `general.md` and one `features/NN-<id>.md` per feature, numbered in the order they are built (dependencies first). Each feature is a vertical slice of approximately 400 lines of production code; the figure is a guide, never a limit.

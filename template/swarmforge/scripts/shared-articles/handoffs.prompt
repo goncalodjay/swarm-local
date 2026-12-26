@@ -1,7 +1,7 @@
 # Handoff Rules
 
 ## Sending Handoffs
-- Write a draft handoff file with only structured headers, then run `swarm_handoff <draft-file>`.
+- Write a draft handoff file (structured headers and, for a `git_handoff`, the summary below), then run `swarm_handoff <draft-file>`.
 - Use only these message types:
   - `git_handoff`
   - `note`
@@ -23,6 +23,10 @@ commit: <10-character-commit-abbrev>
 - The reviewer adds one more required header to every `git_handoff`: `verdict: pass`
   or `verdict: fail`. No other role may send `verdict`. The verdict decides the
   route (see the Agent Cycle in the Project Rules article).
+- The reviewer may also send `defects: <type>=<n>[,<type>=<n>...]`, the real
+  defects it found by type (`hostile-input`, `migration`, `background-failure`,
+  `library-defaults`, `security`, `spec` or another lowercase slug). Leave the
+  header out when there were none.
 
 - After the headers, a blank line and then a summary for the human. It is
   required for every `git_handoff` except the specifier's feature dispatch to the
@@ -47,21 +51,15 @@ commit: <10-character-commit-abbrev>
     `## Defectos` (or `## Defects`) instead, each with file and line.
   - `## Decisiones`: choices you made that the next role or the human should
     know. `## Pendientes`: what is left, or "Ninguno".
-  - Keep it short: a few lines per section, no diffs or logs.
+  - Keep it short: a few lines per section, no diffs or logs. The swarm collects
+    the open items into `.swarmforge/backlog.md`.
 
 ## Routing
-The Agent Cycle in the Project Rules article is the routing table: each role
-sends only to the recipients of its row, and the swarm rejects anything else.
+The Agent Cycle in the Project Rules article is the routing table: each role sends only to the recipients of its row, and the swarm rejects anything else. A misrouted handoff stalls the cycle.
 
-- A git_handoff goes to exactly one role (a note may go to several recipients
-  within your row).
-- Never send to a recipient outside your row. A misrouted handoff stalls the
-  cycle because the specifier never receives its completion signal.
-- Always forward after completing an inbound task, regardless of what changed.
-  Formatting-only, manifest-only, audit-only, generated metadata, and other
-  non-functional churn still require a forward along the cycle.
-- Preserve the received task name when forwarding work for the same task. If the
-  handoff starts new work, invent a short stable task name.
+- A git_handoff goes to exactly one role (a note may go to several recipients within your row).
+- Always forward after completing an inbound task, also when the change is only formatting, manifests, audit or generated metadata.
+- Preserve the received task name when forwarding work for the same task; for new work, invent a short stable one.
 - For `note`, write:
 
 ```text
@@ -74,40 +72,28 @@ message: <one line, max 80 chars>
 - If `swarm_handoff` reports validation errors, repair the draft and rerun it.
 - After a successful send, the helper removes the draft file. If you need to
   remove a stale draft manually, use `rm <draft-file>`, not `rm -f`.
-- Keep handoff bodies to that summary. The helper generates the rest of the delivered payload.
-- Do not send herdr pane notifications directly.
-- Do not hand-edit, merge, stage, or commit handoff runtime state.
+- Keep handoff bodies to that summary; the helper generates the rest of the payload.
+- Do not send herdr pane notifications, and do not hand-edit, stage or commit handoff runtime state.
 
 ## Receiving Handoffs
-- When notified, run `ready_for_next`.
-- If you are woken or told to check your inbox, only run `ready_for_next`;
-  never start another agent or role.
-- `ready_for_next` dispatches to the task or batch helper configured for
-  your role.
-- If it prints `NO_TASK`, stop waiting for work.
-- If it prints `TASK: <path>`, treat the printed `PAYLOAD` as the task.
-- If it prints `TASK_NAME: <name>`, use that as the stable task name for any
-  work you forward from that task.
-- If it prints `BATCH: <path>`, treat each printed `BATCH_ITEM` as part of the
-  current batch in helper-delivered order.
+- When notified, woken or restarted, run `ready_for_next` and follow its output; never start another agent or role. A wake-up that arrives while you work on a task is ignored.
+- `TASK: <path>`: the printed `PAYLOAD` is the task; `TASK_NAME: <name>` is the task name to forward.
+- `BATCH: <path>`: each `BATCH_ITEM` is part of the batch, in the delivered order.
+- `NO_TASK`: stop waiting for work.
 - A delivered payload line `merge_and_process <sender> <commit>` is an
   instruction, not a command or helper: there is no executable by that name,
   so never look for one on `PATH` or report it missing. It means: in your own
   worktree run `git merge <commit>` (it fast-forwards when your branch is
   behind), then process the rest of the payload as your task. If the merge
   conflicts, stop and tell the user instead of resolving it by guesswork.
+- A line `work_in <path> <commit>` replaces it for a feature of a group: do not
+  merge; read, test and commit that feature inside `<path>`, where `<commit>` is
+  already checked out. Run the helpers from your own worktree.
 - Use only the task information printed by the helper scripts.
-- If a pane wake-up arrives while already working on a task, ignore it.
-- When the task or batch is fully complete, run `done_with_current`.
+- When the task or batch is complete, run `done_with_current`; it may print the next `TASK` or `BATCH`.
 - Every role except the specifier must send its own `git_handoff` for the
   task BEFORE running `done_with_current`; it refuses (`REPLY_REQUIRED`)
   otherwise. Only if a step legitimately ends without a reply, run
   `done_with_current --no-reply`.
 - `note` handoffs are tasks too; after reading or acting on a note, run
   `done_with_current` before accepting any other handoff.
-- If `done_with_current` prints `TASK: <path>`, treat the printed `PAYLOAD`
-  as the next task.
-- If `done_with_current` prints `BATCH: <path>`, treat each printed
-  `BATCH_ITEM` as part of the next batch in helper-delivered order.
-- If a done helper prints `NO_TASK`, stop waiting for work.
-- On restart, run `ready_for_next` and follow its output.
