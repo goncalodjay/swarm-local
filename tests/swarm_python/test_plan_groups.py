@@ -11,6 +11,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -279,6 +280,21 @@ class WaveTests(GroupCase):
         self.assertEqual(self.feat("c")["worktree"], "wave-3")
 
 
+class HoldTests(GroupCase):
+    def test_a_plan_rewritten_constantly_does_not_keep_the_group_held(self):
+        self.cli("start", "a")
+        for fid in "abc":
+            self.commit(fid)
+            self.send("specifier", "reviewer", fid)
+        path = planlib.plan_path(self.plan_dir)
+        with mock.patch.object(handoffd, "GROUP_SETTLE_S", 0.2):
+            for _ in range(2):
+                path.write_text(path.read_text(encoding="utf-8"), encoding="utf-8")
+                self.poll()
+                time.sleep(0.3)
+        self.assertEqual(len(self.inbox("reviewer")), 3)
+
+
 class GroupValidationTests(GroupCase):
     def errors(self, features):
         self.write_plan(features)
@@ -291,7 +307,8 @@ class GroupValidationTests(GroupCase):
         self.assertIn("b depends on a", self.errors(
             [feature("a", "g"), feature("x", "g", ["a"]), feature("b", "g", ["x"])]))
         for left, right in (("src/api", "src/api/x.py"), ("src/**/*.py", "src/a/b.py"),
-                            ("tests/**", "tests/api/*.py"), ("ARCHITECTURE.md", "ARCHITECTURE.md")):
+                            ("tests/**", "tests/api/*.py"), ("ARCHITECTURE.md", "ARCHITECTURE.md"),
+                            ("src/api", "**/*.py"), ("src/api/", "src/*/handlers.py")):
             found = self.errors([feature("a", "g", paths=[left]), feature("b", "g", paths=[right])])
             self.assertIn(f"'{left}' and '{right}'", found)
         self.assertEqual(self.errors([feature("a", "g", paths=["src/a/**", "tests/a.py"]),

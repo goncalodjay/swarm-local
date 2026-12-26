@@ -27,8 +27,9 @@ SCRIPTS_DIR = Path(__file__).resolve().parent.parent.parent
 
 POLL_MS = 1000
 # A sender moves its feature to `review` just before its handoff reaches the
-# outbox: a group is released only once the plan has been still this long.
+# outbox: a group is released only once no member has been coding this long.
 GROUP_SETTLE_S = 2
+_quiet_since = {}  # (state_dir, group) -> when no member was first seen coding
 
 _stopping = threading.Event()
 
@@ -181,7 +182,6 @@ def group_gate(state_dir, sender_role, headers):
     plan_dir = state_dir / "plan"
     try:
         plan = planlib.load(plan_dir)
-        settled = time.time() - planlib.plan_path(plan_dir).stat().st_mtime >= GROUP_SETTLE_S
     except (planlib.PlanError, OSError):
         return "deliver", ""
     feature = planlib.feature_by_id(plan, headers.get("task", ""))
@@ -193,7 +193,11 @@ def group_gate(state_dir, sender_role, headers):
     group = planlib.group_of(feature)
     if feature.get("status") == "pending":
         return "drop", group
-    if not settled or any(m.get("status") == "coding" for m in members):
+    if any(m.get("status") == "coding" for m in members):
+        _quiet_since.pop((state_dir, group), None)
+        return "hold", group
+    now = time.monotonic()
+    if now - _quiet_since.setdefault((state_dir, group), now) < GROUP_SETTLE_S:
         return "hold", group
     return "deliver", group
 
@@ -208,6 +212,9 @@ def releasable(state_dir, sender_role, paths):
             action, group = "deliver", ""
         if action != "hold":
             out.append((path, action, group))
+    # The next round of the same group waits again.
+    for _path, _action, group in out:
+        _quiet_since.pop((state_dir, group), None)
     return out
 
 

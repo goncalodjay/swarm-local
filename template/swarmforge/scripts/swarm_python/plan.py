@@ -26,7 +26,7 @@ import re
 import subprocess
 import time
 import uuid
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 from . import team
 from . import worktree_ops
@@ -575,7 +575,21 @@ def patterns_overlap(left, right):
     if not glob_a and not glob_b:
         return a == b or a.startswith(b + "/") or b.startswith(a + "/")
     glob, prefix, literal = (a, prefix_a, b) if glob_a else (b, prefix_b, a)
-    return bool(_glob_regex(glob).fullmatch(literal)) or prefix.startswith(literal + "/")
+    if _glob_regex(glob).fullmatch(literal) or prefix.startswith(literal + "/"):
+        return True
+    # A literal without an extension is a folder: it covers everything below it.
+    return not PurePosixPath(literal).suffix and _reaches_below(glob, literal)
+
+
+def _reaches_below(glob, folder):
+    """True when the glob can match a path inside the folder."""
+    parts, names = glob.split("/"), folder.split("/")
+    for part, name in zip(parts, names):
+        if "**" in part:
+            return True
+        if not _glob_regex(part).fullmatch(name):
+            return False
+    return len(parts) > len(names)
 
 
 def _all_dependencies(by_id, feature_id):
