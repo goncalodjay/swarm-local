@@ -7,19 +7,24 @@ specifier	skill	principle-exhaust-the-design-space	during the interview, on a UI
 specifier	skill	latest-practices	before settling a technical or UI decision in the interview
 specifier	skill	modern-web-guidance	whenever the work involves HTML, CSS or client-side JavaScript
 specifier	skill	behavior-tests	while implementing every feature and for every defect you are sent back
-specifier	skill	no-comments	while writing code, and before committing every handoff
-specifier	agent	comment-critic	launched by the no-comments skill
+specifier	skill	no-comments	while writing code
+specifier	skill	real-run	when you run a feature for real before handing it off
+specifier	skill	critical-properties	when a slice has Critical properties: you state them in the spec, the implementer writes their property tests
+specifier	skill	principle-fix-root-causes	when something fails, and when you fix a defect
 specifier	skill	principle-make-operations-idempotent	when you write commands, lifecycle steps, jobs or loops that can crash, restart or retry
-specifier	agent	coder	for a bounded, well-specified piece of implementation that would fill your context with detail you do not need afterwards
-specifier	agent	architect	for an independent architecture or security analysis of a structural or sensitive change before you hand it off
+specifier	agent	coder	one per feature of a group, or for a bounded piece of implementation
+specifier	agent	breaker	only when external input, stored data or concurrency is hard to prove
 reviewer	skill	blast-radius	on every handoff, after reading the diff and before deciding the verdict
 reviewer	skill	principle-fix-root-causes	when you find a defect, and when you fix one
-reviewer	skill	critical-properties	only when the slice has a Critical properties section or the diff holds a clearly high-risk rule, after the behavior is proven: property tests for its critical properties and targeted mutation of the code behind them
+reviewer	skill	critical-properties	only when the slice has a Critical properties section, after the behavior is proven: targeted mutation of the code behind the property tests
 reviewer	skill	behavior-tests	when you judge the feature's tests, prune them, or add one for a high-risk behavior nothing proves
 reviewer	skill	security-audit	in the security review of every feature, in the mode its SECURITY_AUDIT line names
 reviewer	skill	latest-practices	in the architecture review, for the stack the feature touches
 reviewer	skill	modern-web-guidance	whenever the work involves HTML, CSS or client-side JavaScript
-reviewer	skill	no-comments	before committing code you wrote or fixed
-reviewer	agent	comment-critic	launched by the no-comments skill
-reviewer	agent	architect	for an independent architecture or security analysis in a clean context: a large diff, a trust boundary, or a second opinion
+reviewer	skill	no-comments	while writing or fixing code
+reviewer	skill	principle-make-operations-idempotent	when the diff holds migrations, lifecycle steps, jobs or retries
+reviewer	skill	real-run	when you exercise a feature for real
+reviewer	agent	feature-reviewer	one per feature of a group, all at once
+reviewer	agent	architect	when the feature changes modules, dependencies or structure
+reviewer	agent	breaker	only when external input, stored data or concurrency is hard to prove
 reviewer	agent	coder	for a bounded fix, or the few high-risk tests you have already found missing

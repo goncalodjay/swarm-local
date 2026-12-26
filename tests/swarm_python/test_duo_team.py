@@ -222,11 +222,11 @@ class DuoToolTests(unittest.TestCase):
         self.assertIn("WebSearch", web_access_args(row, team.DUO))
         self.assertEqual(web_access_args(row, team.QUAD), "")
 
-    def test_both_generals_can_launch_the_coder_and_the_architect(self):
-        for role in ("specifier", "reviewer"):
-            agents = sorted(name for name, _, _ in bank.role_entries(DUO_BANK_VIEW, role, "agent"))
-            self.assertIn("coder", agents, role)
-            self.assertIn("architect", agents, role)
+    def test_each_general_can_launch_its_subagents(self):
+        agents = {role: {name for name, _, _ in bank.role_entries(DUO_BANK_VIEW, role, "agent")}
+                  for role in ("specifier", "reviewer")}
+        self.assertEqual(agents["specifier"], {"repo-explorer", "coder", "breaker"})
+        self.assertEqual(agents["reviewer"], {"coder", "feature-reviewer", "breaker", "architect"})
 
     def test_every_duo_assignment_points_at_a_file_of_the_bank(self):
         for role in ("specifier", "reviewer"):
@@ -236,7 +236,7 @@ class DuoToolTests(unittest.TestCase):
                     self.assertTrue(when, name)
 
     def test_the_subagents_render_for_every_native_cli(self):
-        for name in ("coder", "architect"):
+        for name in ("coder", "feature-reviewer", "breaker", "architect"):
             source = TEMPLATE_BANK / "agents" / f"{name}.md"
             for agent in bank.NATIVE_AGENT_DIRS:
                 rendered = bank.render_agent(agent, name, source)

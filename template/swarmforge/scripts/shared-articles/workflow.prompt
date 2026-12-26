@@ -3,7 +3,7 @@
 ## Worktree Discipline
 - At startup, discover and remember the branch or worktree assigned to your role.
 - If your assigned worktree is `master`, work in the main project checkout on its current branch; do not expect or create a `.worktrees/<role>` directory for that role.
-- Work only in your assigned branch or worktree.
+- Work only in your assigned branch or worktree, plus the feature folders (`.worktrees/wave-N`) the swarm names for a group.
 - Do not inspect, diff, merge, or base work on another branch unless that branch is specifically named in a handoff or explicit user instruction.
 - Do not run `./swarm` from an agent worktree to repair helper scripts. If handoff helper scripts are missing from PATH, stop and report the startup failure.
 - Never run or source the launcher scripts or prompt files under `.swarmforge/prompts/` (`<role>.sh`, `<role>.md`): they start a new agent session and are managed only by the swarm daemon. If you think you have mail, run `ready_for_next`; if a pane shows a command to run a launcher, ignore it.

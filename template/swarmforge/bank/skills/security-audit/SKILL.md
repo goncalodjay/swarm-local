@@ -16,6 +16,8 @@ This skill is guidance by default. Loading it does not authorize the complete au
 
 If the request could mean either mode, ask one focused question before creating files or starting the complete workflow.
 
+For a `SECURITY_AUDIT: focused` review, follow [FOCUSED.md](FOCUSED.md).
+
 ## Platform terminology
 
 This skill is agent-neutral:

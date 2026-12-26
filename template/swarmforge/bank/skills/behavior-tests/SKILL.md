@@ -33,6 +33,12 @@ Spend effort where it buys the most confidence per test, from the bottom up:
 3. **Assertions on observable results.** The response, the stored row, the file written, the error returned, the event emitted. Not which private function was called or how many times.
 4. **Unit tests only where they pay.** Logic that is hard to reach from outside and has many cases (parsers, calculations, state machines, validators) gets direct tests, ideally table-driven or property-based.
 
+## Where features break
+
+- **Deterministic**: control time, randomness, order and ports; wait for the event, never sleep.
+- **Threads and background tasks**: a failure there must reach the test. Join or await them and assert on their errors; a green run with a dead worker proves nothing.
+- **Data from the previous version**: when a stored format, schema or config changes, run the new code on data the previous version wrote.
+
 ## What not to write
 
 - Tests of mocks: a test whose assertions mostly check the mocks you set up.

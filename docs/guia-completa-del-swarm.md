@@ -637,15 +637,14 @@ El pedido funcional de la persona se escribe después en la conversación con el
 
 La función **`build_launch_command()`** adapta el comando:
 
-- Claude recibe `--append-system-prompt-file` y el primer mensaje; usa `--session-id` o `--resume` según corresponda.
-- Pi recibe `--session-id`, `--no-context-files`, nombre, modelo/thinking y primer mensaje.
-- OpenCode recibe `--prompt` con el contenido del archivo.
-- Codex abre su pantalla interactiva con `--no-daemon -C <worktree>` y el prompt; al reanudar usa `codex resume <id>`.
-- Hermes recibe `chat --in <worktree> --query-file <prompt>` en frío; su resume usa otro camino.
-- Kiro usa `chat` con el prompt como argumento.
-- Los demás tienen sus respectivos flags de instrucciones.
+- Claude recibe `--append-system-prompt-file` y un primer mensaje corto; usa `--session-id` o `--resume` según corresponda.
+- Codex abre su pantalla interactiva con `--no-daemon -C <worktree>` y `-c developer_instructions=...`; al reanudar usa `codex resume <id>`. Por un shim `.cmd` (Windows) las instrucciones van en el primer mensaje.
+- Kiro usa `chat --agent swarm-role-<rol>`, un agente cuyo prompt es el archivo del rol.
+- Pi recibe `--append-system-prompt`, `--session-id`, `--no-context-files`, nombre y modelo/thinking.
+- Grok recibe `--rules` con el contenido del archivo.
+- OpenCode (`--prompt`), Hermes (`chat --in <worktree> --query-file <prompt>`) y Copilot (`-i`) siguen recibiendo el prompt del rol como primer mensaje; el resume de Hermes usa otro camino.
 
-No todos reciben las reglas con la misma jerarquía interna de mensajes de su producto. Por ejemplo, Claude tiene un flag explícito de system prompt adicional; OpenCode recibe `--prompt`. El swarm homogeneiza contenido, no demuestra equivalencia absoluta de las semánticas de cada CLI.
+No todos reciben las reglas con la misma jerarquía interna de mensajes de su producto: donde el CLI tiene una capa de sistema se usa, y en el resto van como mensaje. El swarm homogeneiza contenido, no demuestra equivalencia absoluta de las semánticas de cada CLI.
 
 ### 8.4 Variables de entorno del agente
 
@@ -701,11 +700,15 @@ Al lanzar un rol pasan dos cosas:
 | Rol | Skills | Subagente |
 |---|---|---|
 | specifier | `how`, `principle-exhaust-the-design-space`, `latest-practices`, `modern-web-guidance` | `swarm-repo-explorer` |
-| coder | `behavior-tests`, `no-comments`, `principle-make-operations-idempotent` | `swarm-comment-critic` |
+| coder | `behavior-tests`, `no-comments`, `principle-make-operations-idempotent` | |
 | reviewer | `blast-radius`, `principle-fix-root-causes` | |
 | architect | `security-audit`, `latest-practices`, `modern-web-guidance` | |
 
-Solo el specifier y el architect investigan en la web, y solo a ellos se les preaprueba el acceso. El specifier escribe lo que encuentra en la especificación de cada feature, porque el coder y el reviewer trabajan solo con lo que está escrito.
+Esa tabla es la del equipo de 4. El equipo de 2 suma las skills `real-run` y `critical-properties` y los subagentes `swarm-coder`, `swarm-feature-reviewer`, `swarm-breaker` (opcional) y `swarm-architect` (solo arquitectura). Cada subagente recibe solo su encargo, nunca la constitución. Su modelo se fija con `subagent_model <cli> <modelo>` en `swarmforge.conf`; sin la línea, los de `claude` usan `sonnet`, los demás heredan el del rol y `inherit` lo desactiva.
+
+Los agentes arrancan con los servidores MCP de `swarmforge/mcp.json` (`{"mcpServers": {...}}`) y los demás bloqueados, con excepciones: en `hermes`, `copilot` y `grok` no se pueden bloquear (`./swarm` lo advierte), en `codex` no se bloquean los de plugins o perfiles y `pi`, si hay alguno que bloquear, queda sin ningún soporte MCP y solo con las extensiones de `~/.pi/agent/extensions` además de las integradas; el detalle por CLI está en el [README](../README.md#subagentes-modelos-y-mcp).
+
+En el equipo de 4, solo el specifier y el architect investigan en la web, y solo a ellos se les preaprueba el acceso. El specifier escribe lo que encuentra en la especificación de cada feature, porque el coder y el reviewer trabajan solo con lo que está escrito.
 
 Para sumar una skill: crear su carpeta en `template/swarmforge/bank/skills/`, agregar la línea en `assignments.tsv` y copiar ambos a `swarmforge/bank/`. `swarm-init --update` reemplaza el banco entero.
 
@@ -839,7 +842,7 @@ Es una guía para dimensionar **código de producción por feature**. No es un l
 
 La implementación avisa sobre tamaño y alcance, pero no rechaza automáticamente una entrega por superar 400 líneas.
 
-`compute_metrics()` suma líneas agregadas y eliminadas del diff. No mide solamente crecimiento neto. Excluye ciertos tests, lockfiles y Markdown de `docs/`; sigue siendo una heurística.
+`compute_metrics()` suma líneas agregadas y eliminadas del diff. No mide solamente crecimiento neto. Excluye ciertos tests, lockfiles, Markdown de `docs/` y archivos de datos (`.json`, `.yaml`, `.csv`, `.svg`...); sigue siendo una heurística.
 
 `allowed_paths` es una guía de alcance y reporte, **no un sandbox de filesystem**.
 
@@ -861,6 +864,17 @@ No concatena las especificaciones de las otras features ni todo `decisions.md` p
 
 Esto reduce contexto, pero **no es una barrera de acceso**: los agentes corren como el mismo usuario y pueden leer archivos. “El coder solo ve su slice” describe la salida del helper, no una ACL.
 
+### 10.7 Grupos en paralelo, `plan status`, defectos y pendientes
+
+El campo opcional `"group"` de una feature junta hasta 3 features seguidas, sin dependencias entre sí y con `allowed_paths` disjuntos. Solo el equipo de 2 las construye en paralelo; sin `group`, cada feature es un grupo de una.
+
+- `swarm-kura plan start <id>` inicia las pendientes del grupo sobre el mismo commit base, cada una en `.worktrees/wave-N` (un grupo de una usa el worktree del specifier).
+- Hay un handoff por feature. El swarm los retiene hasta que ninguna del grupo está en `coding`; el reviewer los recibe juntos, con `work_in <carpeta> <commit>` en vez de `merge_and_process`, y responde un veredicto por feature. Un `fail` devuelve solo esa.
+- El siguiente grupo empieza cuando todos los PR del actual están mergeados.
+- `swarm-kura plan status` muestra cada grupo con sus mergeadas, por feature estado, id, commits, PR, líneas, worktree y defectos, y el próximo grupo.
+- El header opcional `defects: <tipo>=<n>,...` del reviewer queda guardado en la feature. Las lecciones van a Engram en `lessons/<tipo>`.
+- Los `## Pendientes` de cada handoff se juntan en `.swarmforge/backlog.md`.
+
 ## 11. Aprobación humana y controles de integridad
 
 ### 11.1 Comandos de aceptación de la especificación
@@ -877,6 +891,8 @@ Desde tu terminal, fuera del agente:
 `validate` detecta campos faltantes, ids duplicados, dependencias inexistentes o cíclicas, criterios vacíos, Markdown faltante, decisiones insuficientes y secciones incompletas.
 
 `approve` valida y registra la aprobación. No es un botón verbal: decirle al modelo “sí, aprobado” no produce por sí solo el registro de aprobación.
+
+Si `origin` es de GitHub, `plan approve` comprueba antes que `gh` esté instalado, con sesión y con permiso de push; si no, explica cómo arreglarlo y no aprueba. Sin red solo avisa, y `--skip-gh-check` lo saltea.
 
 ### 11.2 Cómo distingue persona y agente
 
@@ -1147,7 +1163,7 @@ inbox/in_process/batch_<fecha>_<secuencia>/
 
 Imprime un `BATCH` y sus `BATCH_ITEM` en orden.
 
-“Batch” no significa que el plan ejecute múltiples features simultáneas. Es una modalidad de consumo de mensajes, no un permiso para violar la secuencialidad del plan.
+“Batch” es una modalidad de consumo de mensajes, no un permiso para saltarse el orden del plan. El equipo de 4 trabaja una feature a la vez. En el equipo de 2, el reviewer recibe en un `BATCH` los handoffs de un grupo (10.7).
 
 ### 14.3 Cerrar el mensaje actual
 

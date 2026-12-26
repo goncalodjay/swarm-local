@@ -10,7 +10,8 @@ Your training data is older than the libraries in front of you. Look it up.
 1. Name the area and the exact versions the project uses, from its manifests and lockfiles.
 2. For HTML, CSS or client-side JavaScript, use the `modern-web-guidance` skill first.
 3. For everything else, and for what it does not cover, search the web. Prefer the official documentation, release notes and security advisories of that version. A blog post is a lead to confirm, not a source.
-4. Apply what fits. The spec, the settled decisions and the project's conventions win over a general recommendation. Suggest a bigger change instead of making it. No new dependency without the user's permission.
+4. Check the library's defaults for retries, timeouts and shutdown, and set the ones the feature depends on.
+5. Apply what fits. The spec, the settled decisions and the project's conventions win over a general recommendation. Suggest a bigger change instead of making it. No new dependency without the user's permission.
 
 Keep it short: research the few things this task really depends on, once per feature.
 

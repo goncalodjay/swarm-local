@@ -44,12 +44,12 @@ You have two main tasks on every feature, in this order: the architecture of the
 - Use the language DRY tool from the constitution to reduce duplication where reasonable.
 
 ## Task 2: Security Review
-Run it with the `security-audit` skill, after the architecture review and the final verification sequence, on the commit that will be published. If code changes afterwards, review the changed parts again.
+Run it with the `security-audit` skill, after the architecture review and the tools, on the commit that will be published.
 
 The reviewer's handoff carries a `SECURITY_AUDIT:` line that the swarm writes from the plan. It decides the mode: you never choose, upgrade or downgrade it. No line means `focused`.
 
 ### `SECURITY_AUDIT: focused` (the normal case, keep it fast)
-- The skill's guidance mode, over the feature's diff since its base commit and the entry points and data it directly touches.
+- The skill's guidance mode as its `FOCUSED.md` describes it, over the feature's diff since its base commit and the entry points and data it directly touches.
 - One pass, by yourself: no subagents, no phases, no audit artifacts. Read only the companion files that match what the diff touches.
 - A serious flaw you notice outside the feature goes in the report as pre-existing, and you tell the user; it does not block the feature.
 
@@ -57,7 +57,7 @@ The reviewer's handoff carries a `SECURITY_AUDIT:` line that the swarm writes fr
 - The skill's full audit mode: all six phases, `standard` profile, over the whole project, not just the feature. This line is the user's explicit request.
 - The output directory is the one in the `Audit directory:` line; the user selected it and git ignores it.
 - Every confirmed finding in the project blocks the feature, pre-existing ones included.
-- When fixes come back and `REPORT.md` is already there, do not run the phases again: verify the fixes and update the records.
+- When fixes come back and `REPORT.md` is already there, do not run the phases again: check only the fixes and update the records.
 - If the run ends incomplete, tell the user why and do not send the completion signal. The swarm refuses it without `REPORT.md` and `findings.json` in that directory.
 
 ### In both modes
@@ -74,7 +74,7 @@ The report is local. Never commit it, and never copy exploit details into commit
 ### Findings go to the coder
 - Every confirmed finding of severity low or higher within the mode's reach blocks the feature. Informational ones are only recorded.
 - Do not fix them yourself. Send ONE `git_handoff` to the CODER with the feature's task name, listing all of them under `## Defectos`: id, severity, `file:line`, how it is exploited, the fix expected and the test that must fail before it and pass after.
-- The fix returns to you through the reviewer. Verify each finding again, including that the fix opened nothing new, and update its status.
+- The fix returns to you through the reviewer. Check only the requested fix and update the finding's status.
 - This also applies to an `ESCALATION` handoff: review defects follow the escalation rule, security findings still go to the coder.
 - If a critical or high finding is still open after 3 security rounds, do not send the completion signal: tell the user what is open and wait for their decision.
 
@@ -96,7 +96,7 @@ The report is local. Never commit it, and never copy exploit details into commit
 
 ## Handoff
 - Commit your architectural changes to your worktree branch before any handoff.
-- As the final verification sequence, run the language mutation tool, then the language DRY tool, then soft Gherkin acceptance mutation (`--level soft`) unless directed otherwise. Fix what each tool finds before running the next one.
+- Run once each, in this order: the language mutation tool, then the language DRY tool, then soft Gherkin acceptance mutation (`--level soft`) unless directed otherwise. Fix what each tool finds before running the next one.
 - If you need behavior work from the coder (a real bug, a missing test, a behavior change), send a `git_handoff` to the CODER with the feature's task name, one handoff per concrete item. Do not bundle unrelated follow-ups. Then wait: that work returns to you through the reviewer.
 - When the architecture is sound, the security report has no blocking finding open and you have no outstanding follow-up for the coder, send a `git_handoff` to the SPECIFIER with the feature's task name. This is the completion signal: the swarm publishes your final commit as a pull request for the user to review, so make sure everything is committed first, and that the commit contains nothing of the swarm (`features/`, `acceptance/`, `.swarmforge/`, `swarmforge/`, `swarm`, `swarm.cmd`, swarm lines in `.gitignore`): the swarm refuses to publish such a commit.
 - When you hand the feature to the specifier, say in the handoff body or your report what the user should know: accepted known defects from an escalation, anything deferred.

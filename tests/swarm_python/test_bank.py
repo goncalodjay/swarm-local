@@ -83,12 +83,11 @@ class BankTests(unittest.TestCase):
                 copy = self.worktree / folder / f"swarm-repo-explorer{suffix}"
                 self.assertIn(expected, copy.read_text(encoding="utf-8"))
 
-    def test_coder_gets_no_comments_and_its_critic(self):
+    def test_coder_gets_no_comments_and_no_subagent(self):
         text = self.build("coder", "opencode")
         self.assertIn("`no-comments`", text)
-        self.assertIn("`swarm-comment-critic`", text)
-        self.assertNotIn("repo-explorer", text)
-        self.assertTrue((self.worktree / ".opencode/agents/swarm-comment-critic.md").is_file())
+        self.assertNotIn("# Your Subagents", text)
+        self.assertFalse(list((self.worktree / ".opencode").glob("agents/swarm-*.md")))
 
     def test_architect_gets_the_security_audit_with_its_companions(self):
         text = self.build("architect", "opencode")

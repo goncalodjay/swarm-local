@@ -2,20 +2,19 @@
 
 ## Project Shape
 - This project is configured for SwarmForge with two AI-backed agents, each owning a wide part of the work: the specifier (specification and implementation) and the reviewer (review, architecture and security). Their CLI backends are configured in `swarmforge/swarmforge.conf`.
-- Each agent can launch two subagents that work in a fresh context: `swarm-coder` (implements a bounded piece of work) and `swarm-architect` (an independent architecture and security analysis). Use them to keep your own context for the decisions that need the whole picture.
 - Project languages: {{LANGUAGES}}.
 - Before changing code, inspect the repository to identify its build, test, formatting, and dependency commands. Use tools already available in the project or on the local machine.
 
 ## Local-Only Tooling
 - SwarmForge's own tooling (swarm scripts, swarm-init, prompts) is self-contained. Do not clone, download, install, or update those from a remote repository or package registry.
 - Third-party language analysis tools and project dependencies (pytest, coverage, radon, pylint, mutmut, jscpd, npm/pip packages, etc.) may be installed when a task requires them and the user grants permission. Before installing, state the exact install command and ask the user. Do not auto-install.
-- Exception: the reviewer adds the property-testing library (Hypothesis, fast-check or the language's equivalent) and the mutation tool (mutmut, Stryker or the equivalent) as development dependencies of the project (or, for a mutation tool that is a CLI such as cargo-mutants or Stryker.NET, with its usual install) without asking, for the critical properties of a feature.
+- Exceptions, added as development dependencies of the project without asking: a linter and a type checker, in the plan's first feature; the property-testing library (the specifier) and the mutation tool (the reviewer; a CLI such as cargo-mutants or Stryker.NET with its usual install), for the critical properties of a feature.
 - Prefer installing into the project's local environment (project venv, pyproject.toml, package.json) when one exists. Ask which tool manager to use if it is unclear.
 - If the user declines, stop and report the missing tool instead of skipping the check silently.
 
 ## Nothing of the Swarm Is Published
 - The project's history holds only the project. Never commit, push or put in a PR: `.swarmforge/`, `.worktrees/`, `swarmforge/`, `features/` and `acceptance/` at the root, `swarm`, `swarm.cmd`, or any mention of the swarm in `.gitignore`. They are excluded locally through `.git/info/exclude`, a local pre-commit guard refuses them, and the swarm refuses to publish a commit that contains them.
-- This team does not use Gherkin. Acceptance examples are plain text in the feature slice and each is proven by a behavior test in the project's own test suite. The Acceptance Pipeline section of the Engineering Rules does not apply: write no `.feature` files, build no acceptance generator and run no Gherkin tools.
+- Acceptance examples are plain text in the feature slice, proven in the project's own test suite.
 
 ## Local Configuration
 - Preserve project-local SwarmForge configuration under `swarmforge/`.
@@ -23,15 +22,15 @@
 - Both agents work in their own worktree under `.worktrees/`. The master checkout (`$SWARMFORGE_PROJECT_ROOT`) is the user's: the plan lives there, in `$SWARMFORGE_PROJECT_ROOT/.swarmforge/plan/`, and nobody commits in it.
 
 ## Agent Cycle
-The swarm runs as one cycle per feature. Each agent iterates as much as it needs inside its own turn; a round trip between the two is the exception, not the method.
+The swarm runs one cycle per group of features. Each agent iterates inside its own turn; a round trip between the two is the exception.
 
 ```
 specifier: interview -> plan -> user approves -> swarm-kura plan start <id>
-specifier: implement the whole feature, prove it works --one feature--> reviewer
-reviewer: review, fix, test for real, architecture, security
-reviewer --verdict fail--> specifier        (only what the reviewer cannot settle itself)
-reviewer --verdict pass--> specifier        (feature complete: the swarm opens the PR)
-specifier: tell the user, NO commit/push, wait for the merge
+specifier: implement, prove it works --one handoff per feature--> reviewer
+reviewer: review, fix, run for real, architecture, security
+reviewer --verdict fail--> specifier     (only what the reviewer cannot settle itself)
+reviewer --verdict pass--> specifier     (feature complete: the swarm opens its PR)
+specifier: tell the user, NO commit/push, wait for the merges
 ```
 
 | Sender    | Allowed recipients |
@@ -39,14 +38,32 @@ specifier: tell the user, NO commit/push, wait for the merge
 | specifier | reviewer           |
 | reviewer  | specifier          |
 
-- The specifier sends the implemented feature, and every rework, to the reviewer.
-- The reviewer's route is always the specifier; its verdict says what the handoff means. `verdict: pass` closes the feature. `verdict: fail` returns it for rework that only the specifier can do. When the plan's review round cap is reached the swarm refuses a `verdict: fail`: the reviewer fixes the rest itself or accepts it and lists it, then sends `verdict: pass`.
-- A `verdict: pass` reaching the specifier means the feature is finished. The swarm itself (code, not an agent) publishes the final commit as a pull request for the user to review, detects the merge, syncs the worktrees and starts the next feature. The swarm never merges a pull request and never pushes to the base branch; the user does the merge.
+- The reviewer's route is always the specifier; its verdict says what the handoff means. `verdict: pass` closes the feature. `verdict: fail` returns it, and only it, for rework only the specifier can do. When the plan's review round cap is reached the swarm refuses a `verdict: fail`.
+- On a `verdict: pass` the swarm itself (code, not an agent) publishes the feature's final commit as a pull request, detects the merge, syncs the worktrees and starts the next group. It never merges a pull request or pushes to the base branch; the user does the merge.
 
 ## Specifications
-- A requested module is split by the specifier into sequential features recorded in the feature plan (`$SWARMFORGE_PROJECT_ROOT/.swarmforge/plan/`): `plan.json`, `decisions.md` (the record of the interview), `general.md` and one `features/NN-<id>.md` per feature, numbered in the order they are built (dependencies first). Each feature is a vertical slice of approximately 400 lines of production code; the figure is a guide, never a limit.
-- Features are built strictly one at a time; the next starts only after the previous one is merged.
+- The plan lives in `$SWARMFORGE_PROJECT_ROOT/.swarmforge/plan/`: `plan.json`, `decisions.md` (the record of the interview), `general.md` and one `features/NN-<id>.md` per feature, numbered in building order. Each feature is a vertical slice of about 400 lines of production code, a guide, never a limit.
+- A group is 1 to 3 independent features built in parallel (`group` in `plan.json`; without it a feature is a group of one). The next group starts only when every PR of the current one is merged.
 - Size and scope checks are advisory. They never reject a handoff and never cut the work short.
+
+## Review Once
+- If the feature meets the spec, approve it without touching anything. Finding no defects is a normal result.
+- A defect is behavior that breaks the spec, breaks something else, or opens a security hole. Taste, names and optional refactors are not. Fix every real defect.
+- Each check runs once. After a fix, run only what covers the fix.
+
+## Subagents
+The role prompt says which ones to launch. Each starts with a fresh context and gets only its brief, never the constitution. They never commit, send handoffs or talk to the user: you do, and you are responsible for what they wrote. If your CLI cannot launch them, do that work yourself, one piece after another. Brief format:
+
+```
+Feature: <id and slice path>
+Worktree: <absolute path>, base commit <sha>
+Goal: <one or two sentences>
+Files: <files and folders in play>
+Decisions that apply: <ids or the sentences themselves>
+Prove: <cases, exact command, expected result>
+Engram: <what to search, where to save>
+Deliver: report in the handoff's section format, in <plan language>; no commit
+```
 
 ## Tests Prove Behavior
 - Tests exist to prove that the module does what the spec asks, not to fill a coverage number. Prefer a few integration-level tests that drive the module through its real entry points (its API, CLI, handler or public functions) with real collaborators wherever the environment allows (a real database, the filesystem, a local server), and that read as the behavior they prove: their names and assertions use the language of the spec.

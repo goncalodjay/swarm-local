@@ -9,11 +9,7 @@ Find what the change under review breaks somewhere else, before it moves on. The
 
 Listing the callers is not the job: grep does that in a second. The job is the breakage grep won't show you.
 
-## Don't trust your own writeup
-
-A blast-radius writeup that sounds right is worthless: it reads as convincing whether or not it's true. Find the one or two facts the whole change depends on and prove them by running code.
-
-### How sure are you
+## How sure are you
 
 For each fact the change's safety depends on, get it as far down this list as is cheap, and say where it stopped.
 
@@ -44,6 +40,6 @@ Write the full analysis to `.swarmforge/blast-radius/<task-name>.md`:
 
 Then carry the outcome into your verdict and handoff summary, kept short:
 
-- A confirmed breakage anywhere is a defect: `verdict: fail`, listed under `## Defectos` (`## Defects`) with `file:line`, how it breaks and the cheapest test that catches it. If you fix it yourself because the fix is contained, prove the fix the same way.
+- A confirmed breakage anywhere is a defect, and your role's verdict rule decides what follows. Fix a contained one yourself and prove the fix the same way. One you send back goes under `## Defectos` (`## Defects`) with `file:line`, how it breaks and the cheapest test that catches it.
 - Under `## Decisiones` (`## Decisions`), state the safety fact and whether it is proven or unproven.
 - A risk you could neither confirm nor clear goes under `## Pendientes` (`## Open items`). Never report unproven as safe.
