@@ -206,6 +206,15 @@ def web_access_args(row: RoleRow, team_: str = team.QUAD) -> str:
     return ""
 
 
+def wave_access_args(row: RoleRow, ctx, team_: str) -> str:
+    """Let the duo's roles edit the worktrees of a feature group
+    (.worktrees/wave-N), which are outside their own. With `=`: claude's flag
+    takes several values and would swallow the prompt."""
+    if team_ != team.DUO or row.agent not in ("claude", "codex"):
+        return ""
+    return f"--add-dir={shell_quote(str(Path(ctx.working_dir) / '.worktrees'))} "
+
+
 def _grok_wants_auto_approve(row: RoleRow) -> bool:
     args = row.extra_args
     if not args:
@@ -417,6 +426,7 @@ def build_launch_command(ctx, index: int, row: RoleRow, session: SessionPlan | N
             mcp_args += f"--mcp-config={shell_quote(str(allowed_file))} "
         agent_cmd = (
             f"{agent_bin} {session_args}{mcp_args}{web_access_args(row, team_)}"
+            f"{wave_access_args(row, ctx, team_)}"
             f"--append-system-prompt-file {shell_quote(str(prompt_file))} "
             f"--permission-mode acceptEdits -n {shell_quote(f'SwarmForge {display}')} "
             f"{_extra_args_prefix(row)}"
@@ -438,6 +448,7 @@ def build_launch_command(ctx, index: int, row: RoleRow, session: SessionPlan | N
             f"{CODEX_TERM_TRAP} && "
             f"{agent_bin} {'resume ' if resuming else ''}--no-daemon -c {shell_quote(trust)} "
             f"-C {shell_quote(str(role_worktree))} {instructions}{mcp_args}{web_access_args(row, team_)}"
+            f"{wave_access_args(row, ctx, team_)}"
             f"{_extra_args_prefix(row)}{session_args}{first_message}"
         )
     elif agent == "copilot":

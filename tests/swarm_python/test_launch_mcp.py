@@ -74,6 +74,13 @@ class LaunchMcpTest(unittest.TestCase):
             self.assertIn("-c mcp_servers.jira.enabled=false -c mcp_servers.local-db.enabled=false ", command)
             self.assertNotIn("mcp_servers.docs", command)
 
+    def test_only_the_duo_can_edit_the_worktrees_of_a_group(self):
+        access = f"--add-dir={shlex.quote(str(self.root / '.worktrees'))} "
+        self.assertNotIn(access, self.command("claude"))
+        self.write(self.ctx.config_file, "window specifier claude specifier\nwindow reviewer claude reviewer\n")
+        for agent in ("claude", "codex"):
+            self.assertIn(access, self.command(agent), agent)
+
     def test_codex_disables_names_a_dotted_path_cannot_hold(self):
         self.write(self.home / ".codex" / "config.toml",
                    '[mcp_servers."a.b"]\ncommand = "a"\n[mcp_servers.jira]\ncommand = "j"\n')
