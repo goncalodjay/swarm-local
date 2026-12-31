@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -475,6 +476,13 @@ def select_rows(rows: list[Row], args) -> list[Row]:
         by_name = {r.role: r for r in rows}
         for name in args.roles:
             if name not in by_name:
+                lane = re.fullmatch(r"(coder|reviewer)-[1-9][0-9]*", name)
+                if lane and lane.group(1) in by_name:
+                    role_type = lane.group(1)
+                    raise ChangeError(
+                        f"'{name}' comparte la fila `window {role_type}` con todos sus carriles; "
+                        f"usá el nombre sin numerar: {role_type}"
+                    )
                 raise ChangeError(f"el rol '{name}' no existe en swarmforge.conf (roles: {', '.join(by_name)})")
             selected.append(by_name[name])
     if args.from_agent:
@@ -591,6 +599,13 @@ def main(argv: list[str] | None = None) -> int:
     if not rows:
         say(f"{RED}Error:{RESET} swarmforge.conf no tiene filas `window`.")
         return 1
+    role_names = {row.role for row in rows}
+    has_lanes = any(line.strip().startswith("lanes ") for line in lines)
+    if role_names == {"specifier", "reviewer"} and not has_lanes:
+        say(f"{RED}Error:{RESET} el equipo de 2 agentes ya no está soportado y no se convierte automáticamente.")
+        say("Migra en una copia nueva con: swarm-kura init --team lanes --lanes 3 <directorio>.")
+        say("La configuración y el estado existentes no se modificaron.")
+        return 2
 
     global AUTO_APPROVE_HINT
     AUTO_APPROVE_HINT = auto_approve_hint(rows)

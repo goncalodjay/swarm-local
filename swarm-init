@@ -22,7 +22,7 @@ fi
 
 usage() {
   cat <<'EOF'
-Usage: swarm-init [--languages "Go, Python"] [--team 4|2] [--claude-config DIR] [project-directory]
+Usage: swarm-init [--languages "Go, Python"] [--team 4|lanes] [--lanes 1..3] [--claude-config DIR] [project-directory]
        swarm-init --update [--yes] [--languages "Go, Python"] [--claude-config DIR] [project-directory]
 
 Installs the local SwarmForge template into a project. No network request,
@@ -43,12 +43,11 @@ git clone, package installation, or update check is performed.
     swarm and copies the at-risk files to .swarmforge/backup-<timestamp>/.
   - Without a terminal it aborts at that point unless --yes is given.
 --yes, -y  accept the update confirmation (needed when there is no terminal).
---team 4|2 the agent team (asked in the menu when omitted):
-  4  specifier, coder, reviewer and architect, each with a narrow job.
-  2  specifier (specification + implementation) and reviewer (review +
-     architecture + security), with the swarm-coder, swarm-feature-reviewer,
-     swarm-breaker and swarm-architect subagents. --update keeps the team the
-     project has.
+--team 4|lanes the agent team (asked in the menu when omitted):
+  4      specifier, coder, reviewer and architect, each with a narrow job.
+  lanes  one specifier and 1..3 independent coder/reviewer lanes.
+         --update keeps the team the project has.
+--lanes 1..3  lane count for --team lanes (default: 3).
 --claude-config DIR  the Claude account of this project (e.g. ~/.claude-trabajo):
      every claude agent starts and resumes with CLAUDE_CONFIG_DIR=DIR. Saved
      as `claude_config_dir DIR` in swarmforge/swarmforge.conf. A fresh install
@@ -71,12 +70,12 @@ TARGET=""
 UPDATE=0
 ASSUME_YES=0
 TEAM=""
+LANES=3
 CLAUDE_CONFIG=""
 ROLES=(specifier coder reviewer architect)
 WORKTREES=(master coder reviewer architect)
-# The two-agent team is the template plus this overlay (its role prompts,
-# project article and skill bank assignments).
-DUO_OVERLAY="$TEMPLATE_DIR/teams/duo"
+# El equipo de carriles reemplaza prompts, reglas del proyecto y asignaciones del banco.
+LANES_OVERLAY="$TEMPLATE_DIR/teams/lanes"
 declare -A ROLE_AGENTS ROLE_PROVIDERS ROLE_MODEL_IDS ROLE_MODEL_LABELS ROLE_THINKING
 SUPPORTED_AGENTS=(claude codex copilot grok hermes kiro-cli opencode pi)
 # Flags de auto-aprobación por backend. Pi no pide permisos por herramienta; no necesita flag.
@@ -105,11 +104,29 @@ while (($#)); do
     shift
     ;;
   --team | -t)
-    [[ $# -ge 2 && ("$2" == "4" || "$2" == "2") ]] || {
-      echo "--team needs 4 or 2" >&2
+    [[ $# -ge 2 ]] || {
+      echo "Missing value for $1" >&2
+      exit 2
+    }
+    if [[ "$2" == "2" ]]; then
+      echo "El equipo de 2 agentes ya no está soportado y no se convierte automáticamente." >&2
+      echo "Migra en una copia nueva del proyecto con: swarm-kura init --team lanes --lanes 3 <directorio>." >&2
+      echo "Conserva swarmforge/ y .swarmforge/ como respaldo; esta instalación no se modificó." >&2
+      exit 2
+    fi
+    [[ "$2" == "4" || "$2" == "lanes" ]] || {
+      echo "--team needs 4 or lanes" >&2
       exit 2
     }
     TEAM="$2"
+    shift 2
+    ;;
+  --lanes)
+    [[ $# -ge 2 && "$2" =~ ^[123]$ ]] || {
+      echo "--lanes needs an integer from 1 to 3" >&2
+      exit 2
+    }
+    LANES="$2"
     shift 2
     ;;
   --claude-config | -c)
@@ -261,12 +278,12 @@ if ((!UPDATE)); then
   }
 fi
 
-# set_team <4|2>: the roles and worktrees of that team.
+# set_team <4|lanes>: tipos de rol y worktrees del equipo.
 set_team() {
   TEAM="$1"
-  if [[ "$TEAM" == "2" ]]; then
-    ROLES=(specifier reviewer)
-    WORKTREES=(specifier reviewer)
+  if [[ "$TEAM" == "lanes" ]]; then
+    ROLES=(specifier coder reviewer)
+    WORKTREES=(specifier coder reviewer)
   else
     ROLES=(specifier coder reviewer architect)
     WORKTREES=(master coder reviewer architect)
@@ -277,18 +294,29 @@ choose_team() {
   local selection
   while :; do
     header "Equipo de agentes"
-    mprintf '%sElige cuántos agentes forman el swarm:%s\n' "$BOLD" "$RESET"
+    mprintf '%sElige la arquitectura del swarm:%s\n' "$BOLD" "$RESET"
     mprintf '  1) 4 agentes: specifier, coder, reviewer y architect, cada uno con una tarea acotada.\n'
-    mprintf '  2) 2 agentes: specifier (especifica e implementa) y reviewer (revisa, arquitectura\n'
-    mprintf '     y seguridad). Cada uno itera con más autonomía y puede lanzar subagentes en un\n'
-    mprintf '     contexto limpio: swarm-coder, swarm-feature-reviewer, swarm-breaker y swarm-architect.\n'
+    mprintf '  2) Carriles: un specifier y 1 a 3 pares coder-N/reviewer-N en sesiones independientes.\n'
     read -r -p "Equipo [1-2] (Enter para 4 agentes): " selection
     case "${selection:-1}" in
     1) printf '4'; return ;;
-    2) printf '2'; return ;;
+    2) printf 'lanes'; return ;;
     esac
     mprintf 'Selección no válida.\n'
     sleep 0.5
+  done
+}
+
+choose_lane_count() {
+  local selection
+  while :; do
+    read -r -p "Cantidad de carriles [1-3] (Enter para $LANES): " selection
+    selection="${selection:-$LANES}"
+    if [[ "$selection" =~ ^[123]$ ]]; then
+      printf '%s' "$selection"
+      return
+    fi
+    mprintf 'Selección no válida: usa 1, 2 o 3.\n'
   done
 }
 
@@ -306,31 +334,33 @@ set_claude_config() {
   rm -f "$tmp"
 }
 
-# conf_team <conf>: 2 when the conf's windows are the two-agent team (a
-# specifier and a reviewer, no coder and no architect), else 4. Same rule as
-# swarm_python/team.py.
+# conf_team <conf>: lanes, el duo histórico (2) o el equipo de cuatro (4).
 conf_team() {
   awk '
     { sub(/\r$/, "") }
-    $1 == "window" { roles[$2] = 1 }
+    $1 == "lanes" { lanes = 1 }
+    $1 == "window" {
+      roles[$2] = 1
+      if ($2 ~ /^coder-[1-3]$/ || $2 ~ /^reviewer-[1-3]$/) lanes = 1
+    }
     END {
+      if (lanes) { print "lanes"; exit }
       if (("coder" in roles) || ("architect" in roles)) { print 4; exit }
       if (("specifier" in roles) && ("reviewer" in roles)) { print 2; exit }
       print 4
     }' "$1"
 }
 
-# apply_team_overlay <swarmforge-dir> <team>: turn a copy of the template's
-# swarmforge/ into the two-agent team's (no-op for the four-agent team).
+# apply_team_overlay <swarmforge-dir> <team>: aplica los assets del equipo.
 apply_team_overlay() {
   local dest="$1" team="$2"
-  [[ "$team" == "2" ]] || return 0
-  [[ -d "$DUO_OVERLAY/swarmforge" ]] || {
-    echo "No se encontró la plantilla del equipo de 2 agentes en $DUO_OVERLAY." >&2
+  [[ "$team" == "lanes" ]] || return 0
+  [[ -d "$LANES_OVERLAY/swarmforge" ]] || {
+    echo "No se encontró la plantilla del equipo de carriles en $LANES_OVERLAY." >&2
     return 1
   }
-  cp -R "$DUO_OVERLAY/swarmforge/." "$dest/" || return 1
-  rm -f "$dest/roles/coder.prompt" "$dest/roles/architect.prompt"
+  cp -R "$LANES_OVERLAY/swarmforge/." "$dest/" || return 1
+  rm -f "$dest/roles/architect.prompt"
 }
 
 choose_agent() {
@@ -664,8 +694,7 @@ choose_thinking() {
   # The specifier runs the interview and writes the specs everything else
   # builds on, so it defaults to a higher effort than the other roles.
   local default_level="medium" default_index=4
-  # In the two-agent team the reviewer also owns architecture and security.
-  if [[ "$role" == "specifier" || ("$TEAM" == "2" && "$role" == "reviewer") ]]; then
+  if [[ "$role" == "specifier" ]]; then
     default_level="high"
     default_index=5
   fi
@@ -778,7 +807,7 @@ in_list() {
 # files it carries.
 template_roles() {
   local file dir="$TEMPLATE_DIR/swarmforge/roles"
-  [[ "${1:-4}" == "2" ]] && dir="$DUO_OVERLAY/swarmforge/roles"
+  [[ "${1:-4}" == "lanes" ]] && dir="$LANES_OVERLAY/swarmforge/roles"
   for file in "$dir"/*.prompt; do
     [[ -e "$file" ]] || continue
     basename "$file" .prompt
@@ -878,12 +907,6 @@ have_go() {
 # copy of a prebuilt is an error.
 install_toolchain() {
   local state="$1" triple stage src builder vendor tool suffix="" installed=0 missing_tool=0
-  # The two-agent team does not use Gherkin: its acceptance examples are proven
-  # by behavior tests. Drop a toolchain left by an older install and stop.
-  if [[ "${TEAM:-}" == "2" ]]; then
-    rm -rf "$state/toolchain"
-    return 0
-  fi
   builder="${SWARMFORGE_BUILD_TOOLCHAIN:-$SCRIPT_DIR/scripts/build_toolchain.sh}"
   vendor="${SWARMFORGE_TOOLCHAIN_SRC:-$SCRIPT_DIR/vendor/acceptance-pipeline-specification}"
   triple="$(host_triple)" || triple=""
@@ -995,6 +1018,14 @@ run_update() {
     echo "No se actualizó: $TARGET no tiene una instalación de SwarmForge." >&2
     return 1
   }
+  local team
+  team="$(conf_team "$conf")"
+  if [[ "$team" == "2" ]]; then
+    echo "No se actualizó: el equipo de 2 agentes ya no está soportado y no se convierte automáticamente." >&2
+    echo "Migra en una copia nueva del proyecto con: swarm-kura init --team lanes --lanes 3 <directorio>." >&2
+    echo "Conserva swarmforge/ y .swarmforge/ como respaldo; esta instalación y su estado no se modificaron." >&2
+    return 2
+  fi
   if [[ -z "$LANGUAGES" ]]; then
     LANGUAGES="$(sed -n 's/^- Project languages: \(.*\)\.$/\1/p' \
       "$TARGET/swarmforge/constitution/articles/project.prompt" 2>/dev/null | head -n 1)"
@@ -1011,10 +1042,9 @@ run_update() {
   # --- 1. Reconcile roles: template vs. current swarmforge.conf -------------
   local -a tmpl_roles=() conf_roles=() stale_roles=() new_roles=()
   local -A stale_worktree=()
-  local line kw role agent wt rest team
-  team="$(conf_team "$conf")"
+  local line kw role agent wt rest
   if [[ -n "$TEAM" && "$TEAM" != "$team" ]]; then
-    echo "No se actualizó: --update conserva el equipo del proyecto ($team agentes); no cambia a $TEAM." >&2
+    echo "No se actualizó: --update conserva el equipo del proyecto ($team); no cambia a $TEAM." >&2
     echo "Para cambiar de equipo, instala de nuevo en un proyecto sin swarmforge/." >&2
     return 2
   fi
@@ -1370,7 +1400,10 @@ if ((UPDATE)); then
   exit $?
 fi
 
-[[ -n "$TEAM" ]] || TEAM="$(choose_team)"
+if [[ -z "$TEAM" ]]; then
+  TEAM="$(choose_team)"
+  [[ "$TEAM" != "lanes" ]] || LANES="$(choose_lane_count)"
+fi
 set_team "$TEAM"
 
 AUTO_APPROVE="$(choose_auto_approve)"
@@ -1449,6 +1482,7 @@ config_file="$TARGET/swarmforge/swarmforge.conf"
 # Optional: subagent_model <agent-cli> <model> = the model of that CLI's subagents
 # (default: sonnet for claude, the role's model for the rest; inherit = the role's).
 EOF
+  [[ "$TEAM" != "lanes" ]] || printf 'lanes %s\n' "$LANES"
   printf '%s\n' "${CONFIG_LINES[@]}"
 } >"$config_file"
 CLAUDE_CONFIG="${CLAUDE_CONFIG:-${CLAUDE_CONFIG_DIR:-}}"
@@ -1467,8 +1501,8 @@ clear_screen >&2
 mprintf '%sInstalación completada%s\n' "$BOLD" "$RESET"
 mprintf 'SwarmForge local instalado en %s\n' "$TARGET"
 mprintf 'Lenguajes configurados: %s\n' "$LANGUAGES"
-if [[ "$TEAM" == "2" ]]; then
-  mprintf 'Equipo: 2 agentes (specifier + coder, reviewer + architect) con los subagentes swarm-coder, swarm-feature-reviewer, swarm-breaker y swarm-architect\n'
+if [[ "$TEAM" == "lanes" ]]; then
+  mprintf 'Equipo: %s carriles (specifier, coder-N y reviewer-N)\n' "$LANES"
 else
   mprintf 'Equipo: 4 agentes (specifier, coder, reviewer, architect)\n'
 fi

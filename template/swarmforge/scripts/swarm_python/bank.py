@@ -35,8 +35,15 @@ NATIVE_AGENT_DIRS = {
 SOURCES = {"skill": "skills/{}/SKILL.md", "agent": "agents/{}.md"}
 
 
+def assignment_role(role: str) -> str:
+    """Tipo de rol usado por las asignaciones, incluidos los carriles numerados."""
+    match = re.fullmatch(r"(coder|reviewer)-[1-9][0-9]*", role)
+    return match.group(1) if match else role
+
+
 def role_entries(bank_dir: Path, role: str, kind: str):
     """[(name, source path, when)] of that kind assigned to `role`."""
+    assigned_role = assignment_role(role)
     try:
         text = (bank_dir / "assignments.tsv").read_text(encoding="utf-8")
     except OSError:
@@ -46,7 +53,7 @@ def role_entries(bank_dir: Path, role: str, kind: str):
         if not line.strip() or line.startswith("#"):
             continue
         fields = [field.strip() for field in line.split("\t")]
-        if fields[0] != role or (len(fields) > 1 and fields[1] in SOURCES and fields[1] != kind):
+        if fields[0] != assigned_role or (len(fields) > 1 and fields[1] in SOURCES and fields[1] != kind):
             continue
         valid = len(fields) == 4 and fields[1] in SOURCES
         source = bank_dir / SOURCES[fields[1]].format(fields[2]) if valid else None

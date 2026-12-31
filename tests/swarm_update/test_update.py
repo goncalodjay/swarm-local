@@ -495,13 +495,6 @@ class ToolchainInstallTests(unittest.TestCase):
     def tc(self, *parts):
         return self.state.joinpath("toolchain", *parts)
 
-    def test_the_two_agent_team_installs_no_toolchain_and_drops_an_old_one(self):
-        self.seed_existing()
-        result = self.install("linux-x64", team="2")
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertFalse(self.tc().exists())
-        self.assertEqual(result.stderr, "")
-
     def test_picks_the_prebuilt_for_the_platform(self):
         for triple, name in (("linux-x64", "gherkin-parser"), ("windows-x64", "gherkin-parser.exe")):
             result = self.install(triple)
@@ -671,17 +664,21 @@ if __name__ == "__main__":
     unittest.main()
 
 
-DUO = TEMPLATE / "teams" / "duo" / "swarmforge"
 DUO_ROWS = [
     "window specifier claude specifier --model opus",
+    "window reviewer codex reviewer --model gpt",
+]
+LANES = TEMPLATE / "teams" / "lanes" / "swarmforge"
+LANE_ROWS = [
+    "window specifier claude specifier --model opus",
+    "window coder pi coder --model test/model --thinking medium",
     "window reviewer codex reviewer --model gpt",
 ]
 
 
 @unittest.skipUnless(BASH and shutil.which("git"), "needs bash and git")
-class DuoTeamUpdateTests(unittest.TestCase):
-    """A two-agent install keeps its team: the update lays the duo overlay
-    over the template and never brings the coder or the architect back."""
+class LegacyDuoUpdateTests(unittest.TestCase):
+    """A retired duo installation is preserved and gets a migration action."""
 
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
@@ -691,7 +688,7 @@ class DuoTeamUpdateTests(unittest.TestCase):
         root = self.project
         git(root, "init", "-q", "-b", "master")
         shutil.copytree(TEMPLATE / "swarmforge", root / "swarmforge", ignore=shutil.ignore_patterns("__pycache__"))
-        shutil.copytree(DUO, root / "swarmforge", dirs_exist_ok=True)
+        (root / "swarmforge/roles/specifier.prompt").write_text("OLD SPECIFIER\n", encoding="utf-8")
         for role in ("coder", "architect"):
             (root / "swarmforge" / "roles" / f"{role}.prompt").unlink()
         (root / "swarmforge" / "roles" / "reviewer.prompt").write_text("OLD\n", encoding="utf-8", newline="\n")
@@ -706,36 +703,79 @@ class DuoTeamUpdateTests(unittest.TestCase):
         git(root, "add", "-A")
         git(root, "commit", "-q", "-m", "install")
 
-    def test_update_keeps_the_two_agent_team(self):
+    def test_update_rejects_the_legacy_duo_without_touching_live_state(self):
+        state = self.project / ".swarmforge"
+        (state / "handoffs").mkdir(parents=True)
+        (state / "handoffs/keep.txt").write_text("live work", encoding="utf-8")
+        before = {
+            str(path.relative_to(self.project)): path.read_bytes()
+            for path in self.project.rglob("*")
+            if path.is_file()
+        }
+        result = run_update(self.project, "--yes", "--languages", "Go", "--team", "lanes")
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("equipo de 2 agentes", result.stderr)
+        self.assertIn("no se convierte", result.stderr)
+        self.assertIn("swarm-kura init --team lanes --lanes 3", result.stderr)
+        after = {
+            str(path.relative_to(self.project)): path.read_bytes()
+            for path in self.project.rglob("*")
+            if path.is_file()
+        }
+        self.assertEqual(after, before)
+        self.assertEqual(list(state.glob("backup-*")), [])
+
+
+@unittest.skipUnless(BASH and shutil.which("git"), "needs bash and git")
+class LaneTeamUpdateTests(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.project = Path(self._tmp.name) / "proj"
+        self.project.mkdir()
+        root = self.project
+        git(root, "init", "-q", "-b", "master")
+        shutil.copytree(TEMPLATE / "swarmforge", root / "swarmforge", ignore=shutil.ignore_patterns("__pycache__"))
+        shutil.copytree(LANES, root / "swarmforge", dirs_exist_ok=True)
+        (root / "swarmforge/roles/architect.prompt").unlink()
+        (root / "swarmforge/roles/reviewer.prompt").write_text("OLD\n", encoding="utf-8", newline="\n")
+        for path in (root / "swarmforge").rglob("*.prompt"):
+            path.write_text(path.read_text(encoding="utf-8").replace("{{LANGUAGES}}", "Go"),
+                            encoding="utf-8", newline="\n")
+        shutil.copy(TEMPLATE / "swarm", root / "swarm")
+        shutil.copy(TEMPLATE / "swarm.cmd", root / "swarm.cmd")
+        (root / "swarmforge/swarmforge.conf").write_text(
+            "# header\nlanes 2\n" + "\n".join(LANE_ROWS) + "\n", encoding="utf-8", newline="\n")
+        (root / ".swarmforge/handoffs").mkdir(parents=True)
+        (root / ".swarmforge/handoffs/keep.txt").write_text("keep", encoding="utf-8")
+        git(root, "add", "-A")
+        git(root, "commit", "-q", "-m", "install")
+
+    def test_update_keeps_unnumbered_backends_lane_count_and_live_state(self):
         result = run_update(self.project, "--yes", "--languages", "Go")
         self.assertEqual(result.returncode, 0, result.stderr)
-        roles = self.project / "swarmforge" / "roles"
-        self.assertEqual(sorted(p.name for p in roles.glob("*.prompt")), ["reviewer.prompt", "specifier.prompt"])
-        self.assertEqual((roles / "reviewer.prompt").read_text(encoding="utf-8"),
-                         (DUO / "roles" / "reviewer.prompt").read_text(encoding="utf-8"))
-        project = (self.project / "swarmforge" / "constitution" / "articles" / "project.prompt").read_text(encoding="utf-8")
-        self.assertIn("two AI-backed agents", project)
-        self.assertIn("Project languages: Go.", project)
-        self.assertEqual((self.project / "swarmforge" / "bank" / "assignments.tsv").read_text(encoding="utf-8"),
-                         (DUO / "bank" / "assignments.tsv").read_text(encoding="utf-8"))
-        conf = (self.project / "swarmforge" / "swarmforge.conf").read_text(encoding="utf-8")
-        self.assertEqual([line for line in conf.splitlines() if line.startswith("window")], DUO_ROWS)
+        roles = self.project / "swarmforge/roles"
+        self.assertEqual(
+            sorted(path.name for path in roles.glob("*.prompt")),
+            ["coder.prompt", "reviewer.prompt", "specifier.prompt"],
+        )
+        self.assertEqual(
+            (roles / "reviewer.prompt").read_text(encoding="utf-8"),
+            (LANES / "roles/reviewer.prompt").read_text(encoding="utf-8"),
+        )
+        self.assertEqual(
+            (self.project / "swarmforge/bank/assignments.tsv").read_text(encoding="utf-8"),
+            (LANES / "bank/assignments.tsv").read_text(encoding="utf-8"),
+        )
+        conf = (self.project / "swarmforge/swarmforge.conf").read_text(encoding="utf-8")
+        self.assertIn("\nlanes 2\n", "\n" + conf)
+        self.assertEqual([line for line in conf.splitlines() if line.startswith("window")], LANE_ROWS)
+        self.assertEqual((self.project / ".swarmforge/handoffs/keep.txt").read_text(encoding="utf-8"), "keep")
 
-    def test_update_sets_the_claude_account_and_a_later_update_keeps_it(self):
-        conf = self.project / "swarmforge" / "swarmforge.conf"
-        for account in ("/cuentas/personal", "/cuentas/trabajo"):
-            result = run_update(self.project, "--yes", "--languages", "Go", "--claude-config", account)
-            self.assertEqual(result.returncode, 0, result.stderr)
-        result = run_update(self.project, "--yes", "--languages", "Go",
-                            extra_env={"CLAUDE_CONFIG_DIR": "/cuentas/otra"})
-        self.assertEqual(result.returncode, 0, result.stderr)
-        lines = conf.read_text(encoding="utf-8").splitlines()
-        self.assertEqual([l for l in lines if l.startswith("claude_config_dir")],
-                         ["claude_config_dir /cuentas/trabajo"])
-        self.assertEqual([l for l in lines if l.startswith("window")], DUO_ROWS)
-
-    def test_update_refuses_to_switch_the_team(self):
+    def test_update_refuses_to_switch_lanes_to_quad(self):
+        before = (self.project / "swarmforge/swarmforge.conf").read_bytes()
         result = run_update(self.project, "--yes", "--languages", "Go", "--team", "4")
         self.assertEqual(result.returncode, 2)
         self.assertIn("conserva el equipo", result.stderr)
-        self.assertEqual((self.project / "swarmforge" / "roles" / "reviewer.prompt").read_text(encoding="utf-8"), "OLD\n")
+        self.assertEqual((self.project / "swarmforge/swarmforge.conf").read_bytes(), before)
+        self.assertEqual((self.project / "swarmforge/roles/reviewer.prompt").read_text(encoding="utf-8"), "OLD\n")

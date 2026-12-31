@@ -117,6 +117,46 @@ class ChangeTests(unittest.TestCase):
         self.assertEqual(self.row(text, "extra"),
                          "window extra claude extra --model opus --effort low --dangerously-skip-permissions")
 
+    def test_lane_change_preserves_the_directive_and_other_role_types(self):
+        original = """lanes 2
+window specifier claude specifier --model opus --effort high
+window coder pi coder --model test/old --thinking medium
+window reviewer codex reviewer --model gpt
+"""
+        self.conf.write_text(original, encoding="utf-8")
+        code, _, text = self.run_change("coder", "--model", "test/new", "-y")
+        self.assertEqual(code, 0)
+        self.assertTrue(text.startswith("lanes 2\n"))
+        self.assertIn("window coder pi coder --model test/new --thinking medium", text)
+        self.assertIn("window reviewer codex reviewer --model gpt", text)
+
+    def test_numbered_lane_name_points_to_its_unnumbered_row_and_changes_nothing(self):
+        original = """lanes 2
+window specifier claude specifier --model opus
+window coder pi coder --model test/old --thinking medium
+window reviewer codex reviewer --model gpt
+"""
+        self.conf.write_text(original, encoding="utf-8")
+        code, err, text = self.run_change("coder-2", "--model", "test/new", "-y")
+        self.assertEqual(code, 1)
+        self.assertIn("coder-2", err)
+        self.assertIn("window coder", err)
+        self.assertEqual(text, original)
+        self.assertFalse(list((self.root / "swarmforge").glob("swarmforge.conf.bak.*")))
+
+    def test_legacy_duo_is_rejected_with_migration_and_without_a_backup(self):
+        original = """window specifier claude specifier --model opus
+window reviewer codex reviewer --model gpt
+"""
+        self.conf.write_text(original, encoding="utf-8")
+        code, err, text = self.run_change("--list")
+        self.assertEqual(code, 2)
+        self.assertIn("equipo de 2 agentes", err)
+        self.assertIn("no se convierte", err)
+        self.assertIn("swarm-kura init --team lanes --lanes 3", err)
+        self.assertEqual(text, original)
+        self.assertFalse(list((self.root / "swarmforge").glob("swarmforge.conf.bak.*")))
+
 
 class SessionFingerprintTests(unittest.TestCase):
     def test_same_backend_resumes(self):

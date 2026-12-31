@@ -47,6 +47,15 @@ class BankTests(unittest.TestCase):
             self.assertNotIn("`blast-radius`", self.build(role, "claude"))
         self.assertFalse((self.worktree / ".claude/skills/swarm-blast-radius").exists())
 
+    def test_numbered_lane_roles_inherit_only_their_role_type_assignments(self):
+        coder = self.build("coder-2", "claude")
+        self.assertIn("`no-comments`", coder)
+        self.assertNotIn("`blast-radius`", coder)
+        reviewer = self.build("reviewer-3", "claude")
+        self.assertIn("`blast-radius`", reviewer)
+        self.assertNotIn("`no-comments`", reviewer)
+        self.assertTrue((self.worktree / ".claude/skills/swarm-blast-radius/SKILL.md").is_file())
+
     def test_unassigned_copy_is_removed_but_project_skills_stay(self):
         own = self.worktree / ".claude/skills/swarm-mine"
         own.mkdir(parents=True)
@@ -108,12 +117,12 @@ class BankTests(unittest.TestCase):
         for role, names in expected.items():
             assigned = bank.role_entries(TEMPLATE / "bank", role, "skill")
             self.assertEqual(sorted(name for name, _, _ in assigned), names, role)
-        # Every skill of the bank is used by a team: the four roles or the duo.
-        duo_tsv = TEMPLATE.parent / "teams" / "duo" / "swarmforge" / "bank" / "assignments.tsv"
-        duo = {fields[2] for fields in (line.split("\t") for line in duo_tsv.read_text(encoding="utf-8").splitlines())
-               if len(fields) == 4 and fields[1] == "skill"}
+        # Cada skill del banco la usa el equipo de cuatro o el de carriles.
+        lanes_tsv = TEMPLATE.parent / "teams" / "lanes" / "swarmforge" / "bank" / "assignments.tsv"
+        lanes = {fields[2] for fields in (line.split("\t") for line in lanes_tsv.read_text(encoding="utf-8").splitlines())
+                 if len(fields) == 4 and fields[1] == "skill"}
         in_bank = sorted(p.name for p in (TEMPLATE / "bank" / "skills").iterdir())
-        self.assertEqual(in_bank, sorted(set(sum(expected.values(), [])) | duo))
+        self.assertEqual(in_bank, sorted(set(sum(expected.values(), [])) | lanes))
 
     def test_every_bank_skill_can_be_used_by_the_agent_on_its_own(self):
         for skill in (TEMPLATE / "bank" / "skills").glob("*/SKILL.md"):
