@@ -8,7 +8,7 @@ Plantilla local y autónoma para correr SwarmForge en tus proyectos con agentes 
 - [Cómo funciona la distribución](#cómo-funciona-la-distribución)
 - [Instalación por sistema operativo](#instalación-por-sistema-operativo): [macOS](#macos) · [Linux](#linux) · [Windows](#windows)
 - [Opciones del instalador](#opciones-del-instalador)
-- [Primeros pasos en un proyecto](#primeros-pasos-en-un-proyecto)
+- [Primeros pasos en un proyecto](#primeros-pasos-en-un-proyecto) · [Equipo de carriles](#equipo-de-carriles)
 - [Comandos](#comandos): [`swarm-kura`](#swarm-kura) · [`./swarm`](#swarm-dentro-del-proyecto) · [TUI](#atajos-de-la-tui) · [`plan`](#plan-de-features)
 - [Cambiar agentes o modelos](#cambiar-agentes-o-modelos-swarm-kura-change)
 - [Actualizar](#actualizar) · [Desinstalar](#desinstalar)
@@ -157,20 +157,20 @@ curl -fsSL https://raw.githubusercontent.com/goncalodjay/swarm-local/master/inst
 
 ```sh
 cd /ruta/a/tu/proyecto        # idealmente un repo git
-swarm-kura init               # wizard: lenguajes, equipo (4 o 2 agentes), auto-aprobación y, por rol, agente/modelo/thinking
+swarm-kura init               # wizard: lenguajes, equipo (4 agentes o carriles), permisos y backend/modelo por tipo de rol
 swarm-kura run                # levanta el swarm y abre la TUI (equivale a ./swarm)
 ```
 
 `swarm-kura init` copia `swarm`, `swarm.cmd` y `swarmforge/` al proyecto. Además:
 
 - sustituye los lenguajes en la constitución;
-- genera `swarmforge/swarmforge.conf` con una fila por rol: `specifier`, `coder`, `reviewer` y `architect`, o solo `specifier` y `reviewer` si elegís el [equipo de 2 agentes](#equipo-de-2-agentes);
+- genera `swarmforge/swarmforge.conf`: cuatro roles para el equipo de 4 o `lanes N` y una fila sin numerar por tipo de rol (`specifier`, `coder`, `reviewer`) para [carriles](#equipo-de-carriles);
 - instala el toolchain Gherkin de tu plataforma en `.swarmforge/toolchain`;
 - protege el repo para que nada del swarm se publique (ver [Nada del swarm en los commits](#nada-del-swarm-en-los-commits)).
 
-No pisa una instalación existente: para eso están `update` y `change`. Los lenguajes y el equipo se pueden pasar de antemano con `swarm-kura init -l "TypeScript, SQL" --team 2`.
+Para elegir carriles sin pasar por el menú de equipo, usá `swarm-kura init --team lanes --lanes 3`. Podés configurar de 1 a 3 carriles (3 por defecto), o elegir `--team 4` para el flujo secuencial. El wizard pide backend, modelo y thinking por tipo de rol. `init` no pisa una instalación existente; usá `update` para actualizarla y `change` para ajustar sus roles.
 
-Mientras el `specifier` arranca, la TUI muestra "Starting swarm". Corre un agente a la vez: los demás roles se lanzan cuando les llega trabajo y se estacionan (`parked`) al quedar libres. Al volver a correr el swarm, cada rol retoma la sesión de su feature en curso (`.swarmforge/agents.json`).
+Mientras arranca el `specifier`, la TUI muestra "Starting swarm". Los demás roles arrancan al recibir trabajo y se estacionan (`parked`) cuando quedan libres. Con carriles puede haber trabajo simultáneo; en el equipo de 4 se entrega una feature a la vez.
 
 ## Comandos
 
@@ -180,7 +180,7 @@ Los comandos de proyecto buscan `swarmforge/swarmforge.conf` en el directorio ac
 
 | Comando | Qué hace |
 | --- | --- |
-| `swarm-kura init [dir] [-l "Go, SQL"] [--team 4\|2] [--claude-config DIR]` | Instala el swarm en el proyecto (por defecto el directorio actual) con el wizard de lenguajes, agentes, modelos y thinking. Alias: `install`. |
+| `swarm-kura init [dir] [-l "Go, SQL"] [--team 4\|lanes] [--lanes 1..3] [--claude-config DIR]` | Instala el swarm en el proyecto (por defecto el directorio actual) con el wizard de lenguajes, agentes, modelos y thinking. Alias: `install`. |
 | `swarm-kura run [dir]` | Levanta el swarm y abre la TUI (`./swarm`). Alias: `start`. |
 | `swarm-kura stop [dir]` | Detiene todos los agentes, el daemon de handoffs y la sesión de herdr (`./swarm stop`). |
 | `swarm-kura tui [dir]` | Reabre la TUI sobre un swarm que ya está corriendo (`./swarm tui`). |
@@ -224,18 +224,18 @@ Opciones de `update`:
 | `Tab` | Pasar el foco entre la lista de roles y el menú. |
 | `Enter` | Entra a la terminal de ese agente (herdr). Si el rol está estacionado, primero lo despierta (retoma su sesión) y entra cuando arrancó; un segundo `Enter` entra a su shell sin esperar. Al salir de herdr volvés a la TUI. |
 | `h` | Historial completo del rol elegido: su última respuesta y todos los mensajes que mandó o recibió, con el resumen de cambios. `↑`/`↓` para desplazarse, `h` o `Esc` para cerrar. |
+| `p` / `o` | Abre el Markdown de solo lectura del plan general / del slice del carril seleccionado. |
 | `q` o `Ctrl+k q` | Cierra la TUI **y detiene todo** (agentes, daemon y la sesión de herdr) para liberar memoria. Cerrar la ventana de la terminal hace lo mismo. |
 
 ### Plan de features
 
-Resumen; el detalle está en [Plan de features](#plan-de-features-1).
+Resumen; ver [Equipo de carriles](#equipo-de-carriles) o el [plan del equipo de 4](#plan-de-features-1).
 
 | Comando | Qué hace |
 | --- | --- |
-| `swarm-kura plan status` | Estado de cada feature (por grupo, si el plan los usa), su PR y qué sigue. |
+| `swarm-kura plan status` | Estado y PR de cada feature; en carriles, también las asignaciones y los próximos slices listos. |
 | `swarm-kura plan show` · `validate` | Muestra · valida el plan. |
 | `swarm-kura plan approve` | Aprueba el plan. Solo una persona puede hacerlo: el comando se niega a correr dentro de un agente. |
-| `swarm-kura plan start <id>` | Equipo de 2 agentes: el specifier inicia el grupo de esa feature sobre la base (los siguientes arrancan solos tras mergear el actual). |
 | `swarm-kura plan publish <id>` · `sync` · `rebase <id>` | Publica el PR de una feature · fuerza la detección de merges · devuelve una feature trabada a `pending`. |
 | `swarm-kura plan set-status <id> <estado> [--force]` | Cambia el estado de una feature a mano. |
 
@@ -289,7 +289,7 @@ swarm-kura update --check    # ¿hay versión nueva?
 2. Si estás dentro de un proyecto y este quedó en una versión anterior (`.swarmforge/kura-version`), lo actualiza con la versión nueva (`swarm-init --update`).
 3. Si algo sale mal, se puede volver a una versión anterior con `swarm-kura update --version vX.Y.Z`.
 
-En cada proyecto:
+En cada proyecto, la actualización conserva el equipo y, en carriles, su cantidad. No sirve para cambiar de equipo. Si detecta el equipo retirado de dos agentes, el actualizador del proyecto corta sin tocar su configuración ni su estado: seguí la [migración a una copia nueva](docs/lane-setup.md#migrating-a-legacy-two-agent-installation).
 
 - **Se reemplaza** lo que viene de la plantilla:
   - `swarmforge/scripts/`
@@ -480,7 +480,9 @@ Ten en cuenta el riesgo: con auto-aprobación, cada agente puede leer, escribir 
 
 ## Ciclo de agentes
 
-El swarm trabaja por ciclos completos de feature, no por idas y vueltas pequeñas.
+El swarm trabaja por entregas completas. Podés elegir entre el ciclo secuencial de 4 agentes y los carriles paralelos.
+
+### Equipo de 4 agentes
 
 ```
 specifier --una feature del plan---> coder
@@ -492,32 +494,25 @@ architect --arquitectura sana-------> specifier   (feature completa: el swarm pu
 código    --PR + detección de merge + siguiente feature--> coder   (automático, ver "Plan de features")
 ```
 
-- **specifier**: entrevista al usuario pregunta por pregunta y divide el módulo en features secuenciales de ~400 líneas de código de producción (ver "Plan de features").
+- **specifier**: entrevista al usuario pregunta por pregunta y divide el módulo en features secuenciales (ver "Plan de features").
 - **coder**: recibe de cualquier rol, implementa la feature que recibe (más la visión general del plan), la prueba con tests de comportamiento (integradores, en el lenguaje de la especificación; sin test-first obligatorio) y entrega siempre al reviewer.
 - **reviewer**: revisa contra la especificación como base absoluta, ejecuta los tests, se conecta a APIs y bases reales, cubre lo que falte, y reenvía al architect cuando la revisión pasa. Todo `git_handoff` del reviewer lleva el header obligatorio `verdict: pass|fail` y el ruteo sale de ahí: `pass` va solo al architect, `fail` va solo al coder (salvo al llegar al tope de rondas, ver abajo).
 - **architect**: revisa la arquitectura completa, código muerto y ubicación de archivos; manda ajustes al coder o la señal de cierre al specifier.
 
 El ruteo no es solo una convención de prompts: `swarm_handoff` rechaza los handoffs que salen del ciclo.
 
-### Equipo de 2 agentes
+### Equipo de carriles
 
-Con modelos cada vez más capaces, cuatro especialistas pasándose el trabajo suman idas y vueltas y contexto perdido. `swarm-kura init` ofrece un equipo de dos generales con más responsabilidad y más autonomía:
+El `specifier` entrevista y escribe el plan. Si el pedido abarca varias features, separa esas entregas y descompone la feature grande en slices que se puedan probar y mergear. Las ~400 líneas de código de producción son una **estimación orientativa por slice chico**, no un tope del plan ni un criterio para rechazar o recortar una entrega.
 
-```
-specifier: entrevista -> plan -> aprobación -> swarm-kura plan start <id> (todo su grupo)
-specifier: implementa el grupo de features y lo prueba de verdad --un handoff por feature--> reviewer
-reviewer:  revisa, arregla, prueba de verdad, arquitectura y seguridad
-reviewer  --verdict: fail--> specifier   (solo lo que el reviewer no puede resolver solo)
-reviewer  --verdict: pass--> specifier   (feature completa: el swarm publica el PR)
-```
+1. Poné los contratos compartidos en el primer slice. Los siguientes declaran `depends_on` y `allowed_paths` (incluidos tests y docs). Tras `swarm-kura plan approve`, el daemon prepara `feature/<plan>` con la base, el destino y el remoto fijados. Asigna un slice solo si sus dependencias están mergeadas, hay un carril libre y sus rutas no se pisan con las de otro slice en código, revisión o espera de merge.
+2. Cada `coder-N` y `reviewer-N` tiene su propia terminal, bandeja y sesión. El código arma sus prompts con constitución, rol, `general.md` y su slice, y señala la carpeta compartida `.worktrees/wave-N` con `work_in <carpeta> <commit>`. Trabajan ahí por turnos. Un slice nuevo arranca sesiones nuevas; el retrabajo vuelve al coder del mismo carril y retoma su sesión cuando el backend admite reanudación.
+3. Con `verdict: pass`, el código publica el PR chico de `swarm/<plan>/<slice>` a `feature/<plan>`. Abrirlo libera el carril, pero solo el merge desbloquea dependencias. Cuando todos los PR chicos están mergeados, el daemon abre el PR general a la rama destino. Los merges los hacés vos.
+4. Configurá la [CI para carriles](docs/lane-ci.md): la suite del proyecto debe correr también en PR hacia `feature/**` y sus checks son los que bloquean el merge. El workflow del PR general se instala aparte; con su clave y modelo configurados, el agente comenta el diff sin bloquear ni mergear. Una prueba real necesita cuentas externas y autorización para publicar.
 
-- **specifier** (specifier + coder): entrevista, escribe el plan e implementa. Trabaja en su propio worktree (`.worktrees/specifier`) o, en un grupo de 2 o 3 features, lanza un `swarm-coder` por feature, cada uno en su carpeta `.worktrees/wave-N`. El plan sigue en `.swarmforge/plan/` del checkout principal, que ningún agente toca. Si el proyecto no tiene CI que corra sus tests, ofrece agregarlo al plan. Inicia el primer grupo con `swarm-kura plan start <id>`; los siguientes arrancan solos cuando mergeás todos los PR del actual.
-- **reviewer** (reviewer + architect): dueño de la corrección, la arquitectura y la seguridad. Con un grupo lanza un `swarm-feature-reviewer` por feature a la vez y después revisa arquitectura y seguridad y da un veredicto y un PR por feature. Arregla él mismo lo que encuentra y devuelve con `verdict: fail` solo lo que no puede resolver (una especificación mal leída, comportamiento faltante, una decisión del usuario); al llegar al tope de rondas el swarm no acepta más `fail` y el reviewer cierra la feature.
-- Los dos investigan en la web (`latest-practices`, `modern-web-guidance`).
+Cuando se abre el PR general podés aprobar otro plan (D9). Un plan independiente parte de `master`. Uno con `depends_on_plan` parte de `feature/<plan-anterior>` y su PR general espera al anterior: mergeá ese PR anterior con **merge commit**, no con squash.
 
-En los dos equipos, aprobar sin tocar nada es un resultado normal (un defecto es algo que rompe la especificación, rompe otra cosa o abre un agujero de seguridad) y cada verificación corre una sola vez.
-
-El equipo se elige solo al instalar (`--team 4|2` o el menú). `swarm-init --update` conserva el del proyecto: detecta el dúo porque `swarmforge.conf` tiene `specifier` y `reviewer` sin `coder` ni `architect`, y aplica sus prompts (`template/teams/duo/`).
+En la TUI, usá `Tab` para entrar al menú y elegí el carril para enfocar su coder. Movete entre coder y reviewer con las flechas y entrá a la terminal con `Enter`. El panel separa el estado del plan y del slice de la actividad de la terminal. Usá `h` para el historial del rol y `p` / `o` para leer el plan / slice. Ver [instalación y migración](docs/lane-setup.md) y [navegación de carriles](docs/lane-tui.md).
 
 ### Historial de cada agente
 
@@ -534,13 +529,7 @@ Todo `git_handoff` (salvo el del specifier al despachar una feature) lleva, desp
 
 Cada subagente recibe solo el encargo que escribe quien lo lanza (feature, worktree y commit base, objetivo, archivos, decisiones, qué probar y con qué comando, qué buscar y guardar en Engram, cómo reportar), nunca la constitución. No hacen commit ni handoffs.
 
-| Subagente | Lo lanza (equipo de 2) | Para qué |
-| --- | --- | --- |
-| `swarm-coder` | specifier, reviewer | Implementa una feature o una parte acotada. |
-| `swarm-feature-reviewer` | reviewer | Prueba una feature, arregla los defectos reales o responde "no defects". |
-| `swarm-breaker` | specifier, reviewer | Opcional: intenta romper entradas externas, datos guardados o concurrencia. Devuelve fallos reproducidos y no arregla. |
-| `swarm-architect` | reviewer | Solo arquitectura, cuando cambian módulos, dependencias o estructura. |
-| `swarm-repo-explorer` | specifier (los dos equipos) | Investigación del repositorio, solo lectura. |
+El `specifier` dispone de `swarm-repo-explorer` para investigar el repositorio en solo lectura. En carriles, coder y reviewer son roles del swarm en terminales propias, no subagentes del specifier.
 
 **Modelo de los subagentes.** Una línea por CLI en `swarmforge/swarmforge.conf`:
 
@@ -569,13 +558,7 @@ Sin la línea, los subagentes de `claude` usan `sonnet` y los de los demás CLI 
 
 ## Plan de features
 
-El specifier no entrega el módulo entero: lo divide en features. En el equipo de 4 agentes son **secuenciales** y las entrega al coder de a una.
-
-**Grupos (equipo de 2 agentes).** El campo opcional `"group": "<slug>"` de cada feature agrupa hasta 3 que se construyen en paralelo: van seguidas en `plan.json`, no dependen entre sí y sus `allowed_paths` no se pisan (tests y docs incluidos). Los contratos y esquemas compartidos van primero, en su propio grupo. Una feature sin `group` es un grupo de una y funciona como siempre.
-
-- `swarm-kura plan start <id>` inicia todas las features pendientes del grupo sobre el mismo commit base. Con 2 o 3, cada una tiene su worktree `.worktrees/wave-1`..`wave-3`.
-- Hay un handoff por feature. El swarm los retiene hasta que ninguna del grupo está en `coding` y entonces el reviewer los recibe juntos; un `fail` devuelve solo esa feature. Para estas features el mensaje dice `work_in <carpeta> <commit>` en vez de `merge_and_process`: no hay merge, se trabaja en esa carpeta.
-- Cada feature tiene su PR. El siguiente grupo empieza cuando están mergeados todos los del actual, en cualquier orden.
+**Esta sección detalla el flujo secuencial del equipo de 4.** Para el despacho paralelo y el PR general, ver [Equipo de carriles](#equipo-de-carriles).
 
 **Defectos, lecciones y pendientes.** El reviewer puede declarar `defects: <tipo>=<n>,...` (por ejemplo `hostile-input`, `migration`, `background-failure`, `library-defaults`, `security`, `spec`); queda en la feature y se ve en `plan status`. Por cada tipo guarda una lección en Engram (`lessons/<tipo>`), que quien implementa lee antes de escribir. Los `## Pendientes` de todos los handoffs se juntan en `.swarmforge/backlog.md`.
 
@@ -584,7 +567,7 @@ El specifier no entrega el módulo entero: lo divide en features. En el equipo d
 1. El specifier te entrevista (una pregunta a la vez) y escribe el plan en `.swarmforge/plan/` del proyecto: `plan.json`, `decisions.md` (registro de la entrevista), `general.md` (visión general compartida) y `features/NN-<id>.md` (una por feature, numeradas en el orden en que se construyen: `01-...`, `02-...`).
    - **Las features van en orden de lectura.** En `plan.json` cada feature aparece después de todas las de su `depends_on`, y su archivo lleva ese número. `validate` rechaza una feature listada antes que una de la que depende y un archivo cuyo número no coincide. `swarm-kura plan renumber` ordena las features por dependencias (respetando el orden escrito cuando es válido), renombra los archivos y escribe la lista "Orden de lectura" en `general.md`. Los planes ya aprobados con nombres sin número siguen funcionando.
    - **La entrevista es obligatoria y se verifica en código.** Primero entrevista el módulo **entero** (objetivo de negocio, consumidores, datos, modos de fallo, integraciones, restricciones, definición de "hecho") y recién después lo parte en features. Mientras no termine, no puede escribir `plan.json`, `general.md` ni `features/`; un pedido vago como "armá el plan" no la saltea. Cada pregunta cerrada queda en `decisions.md` como `## D<n>: <pregunta>` seguida de una línea `Decision: <respuesta>` (y `Why:` opcional). `swarm-kura plan validate` y `swarm-kura plan approve` fallan si faltan decisiones: por defecto el mínimo es 5, ajustable con `min_decisions` (entero >= 0) en `plan.json`. `decisions.md` entra en el hash de la aprobación: editarlo después obliga a re-aprobar. Los planes **ya aprobados** antes de este cambio no se traban: el handoff al coder sigue validando la estructura clásica y el hash de aprobación, pero **no** exige `decisions.md` ni las secciones nuevas. Esas exigencias aplican solo a `swarm-kura plan validate` y `swarm-kura plan approve`; para re-aprobar un plan viejo hay que escribir `decisions.md` con al menos N entradas `## D<n>:`, agregar las 5 secciones a cada feature y volver a ejecutar `swarm-kura plan approve`. Los ids `D<n>` deben ser únicos, y las respuestas vacías o de relleno (`TBD`, `<respuesta>`, `[completar]`, `none`, `n/a`) no cuentan; el error nombra las rechazadas. La respuesta puede empezar en la línea siguiente a `Decision:`.
-   - **~400 líneas limita el CÓDIGO de cada feature, nunca el detalle de la especificación.** Un archivo de feature corto no es una especificación completa: cada `features/NN-<id>.md` debe tener las secciones `## Behavior`, `## Edge cases`, `## Acceptance examples`, `## Out of scope` y `## Files`, todas con contenido (nombres, campos, firmas y rutas exactos; ejemplos entrada -> salida). `validate` falla si falta una sección o está vacía. El tamaño de los archivos del plan sigue generando solo advertencias.
+   - **~400 líneas orientan el tamaño del código de producción de un slice, nunca el detalle de su especificación.** Un archivo de feature corto no es una especificación completa: cada `features/NN-<id>.md` debe tener las secciones `## Behavior`, `## Edge cases`, `## Acceptance examples`, `## Out of scope` y `## Files`, todas con contenido (nombres, campos, firmas y rutas exactos; ejemplos entrada -> salida). `validate` falla si falta una sección o está vacía. El tamaño de los archivos del plan sigue generando solo advertencias.
 2. Revisas la división y, si está bien, la apruebas tú desde tu terminal con `swarm-kura plan approve`. El comando se niega a correr dentro de un agente, y mientras el plan esté en `draft` el swarm rechaza cualquier handoff del specifier al coder.
 3. El specifier entrega **solo la siguiente feature lista** (`task:` = id de la feature). El swarm rechaza el handoff si no hay plan aprobado, si el id no existe, si la feature no está `pending`, si sus dependencias no están `merged` o si hay otra feature en curso. Al encolarse, la feature pasa a `coding`. La aprobación guarda un hash del contenido del plan (sin los estados) en `~/.swarmforge/approvals/`; si el specifier modifica `plan.json` o algún `.md` después de aprobar, el handoff se rechaza hasta que vuelvas a ejecutar `swarm-kura plan approve`. Es un control de integridad, no una barrera de seguridad.
 4. El coder ve la visión general más solo el slice de su feature; nunca las demás.
@@ -613,7 +596,7 @@ Los estados se mueven solos con los handoffs de la feature (solo para tareas cuy
 - **Métricas informativas**: en coder -> reviewer el swarm calcula con git las líneas de producción cambiadas (sin tests, lockfiles, `docs/*.md` ni archivos de datos como `.json`, `.yaml`, `.csv` o `.svg`) y los archivos fuera de `allowed_paths`, las guarda en `feature.metrics`, las muestra en el stderr del coder y las agrega al handoff del reviewer como bloque `Plan check:`. Son solo advertencias: nunca rechazan un handoff ni cortan el trabajo del coder.
 - **Ajustes de entrega** en `plan.json` (booleanos, por defecto `true`): `auto_publish` publica el PR automáticamente y `auto_next` despacha la siguiente feature tras el merge; con `false` esos pasos quedan manuales (`swarm-kura plan publish <id>`, o el specifier entrega la feature). También `base_branch` (rama destino de los PR). Son ajustes de entrega, no alcance: cambiarlos **no** invalida la aprobación, igual que los estados y los campos de ejecución (`final_commit`, `pr_url`, `published_at`, `merge_commit`).
 - Mientras exista un plan, un `note` del specifier al coder solo se acepta si hay una feature en curso (`coding`, `review` o `arch`); el trabajo nuevo solo entra por el handoff de una feature aprobada.
-- `set-status` valida los saltos contra la tabla de arriba (y que no haya dos grupos en curso); para reparar un estado a mano usa `--force`.
+- `set-status` valida los saltos contra la tabla de arriba; para reparar un estado a mano usa `--force`.
 
 Comandos (se ejecutan desde la raíz del proyecto o desde cualquier worktree; el plan siempre se lee del checkout principal):
 
@@ -621,12 +604,12 @@ Comandos (se ejecutan desde la raíz del proyecto o desde cualquier worktree; el
 | --- | --- |
 | `swarm-kura plan validate` | Valida el plan: errores (campos, ids duplicados, dependencias inexistentes o en ciclo, criterios vacíos, archivos faltantes, `decisions.md` con menos decisiones que `min_decisions`, secciones obligatorias ausentes o vacías en una feature) y advertencias de tamaño. |
 | `swarm-kura plan show` | Muestra el plan completo. |
-| `swarm-kura plan status` | Cada grupo con cuántas de sus features están mergeadas; por feature, estado, id, commits, PR, líneas, worktree y defectos; y el próximo grupo. Sin grupos, la lista de features y la próxima lista. |
+| `swarm-kura plan status` | Por feature: estado, id, commits, PR, líneas, worktree y defectos cuando están disponibles. Muestra la siguiente feature lista o, en carriles, los próximos slices listos. |
 | `swarm-kura plan renumber` | Ordena las features por dependencias, numera sus archivos (`01-<id>.md`...) y actualiza el orden de lectura en `general.md`. Si el plan estaba aprobado, hay que re-aprobarlo. |
 | `swarm-kura plan publish <id>` | Publica (o reintenta publicar) una feature en `awaiting_merge`: sube el commit y abre el PR. Solo una persona. |
 | `swarm-kura plan sync` | Revisa ahora mismo si hay PR mergeados, sincroniza y despacha la siguiente feature. Solo una persona. |
-| `swarm-kura plan rebase <id>` | Devuelve una feature trabada a `pending` y pone el worktree del coder sobre la base (los commits que se pierden quedan en `refs/swarmforge/backup/`). Es la recuperación soportada cuando una feature no se puede publicar o quedó con una base vieja. Solo una persona. |
-| `swarm-kura plan approve` | Valida, comprueba `gh` (`--skip-gh-check` lo saltea) y aprueba el plan. Solo lo puede ejecutar una persona. |
+| `swarm-kura plan rebase <id>` | Devuelve una feature trabada a `pending`. En el equipo de 4 pone el worktree del coder sobre la base y respalda los commits desplazados. En [carriles](docs/lane-delivery.md), el daemon prepara `wave-N` al reasignar el slice. Solo una persona. |
+| `swarm-kura plan approve` | Valida y aprueba el plan. En el equipo de 4, comprueba `gh` si `origin` es GitHub (`--skip-gh-check` lo saltea). En carriles, la aprobación no consulta el remoto; el daemon se ocupa de la entrega. Solo una persona. |
 | `swarm-kura plan set-status <id> <estado> [--force]` | Cambia el estado de una feature (`pending`, `coding`, `review`, `arch`, `awaiting_merge`, `merged`). Rechaza saltos ilegales (p. ej. `pending` -> `merged`) salvo con `--force`. Solo una persona. |
 
 ## Herramientas Gherkin por plataforma
@@ -676,17 +659,17 @@ Una ruta que el proyecto ya trackea a propósito (por ejemplo un `features/` pro
 
 ## Memoria compartida (engram)
 
-Los cuatro roles comparten memoria de proyecto mediante [Engram](https://github.com/Gentleman-Programming/engram), un binario Go agnóstico de agente con CLI, MCP y SQLite+FTS5 local. `engram` es requisito obligatorio: `swarm_cli.py` corre `require("engram")` junto con `herdr` y `git`, así que `./swarm` no arranca si falta.
+Los roles comparten memoria de proyecto mediante [Engram](https://github.com/Gentleman-Programming/engram), un binario Go agnóstico de agente con CLI, MCP y SQLite+FTS5 local. `engram` es requisito obligatorio: `swarm_cli.py` corre `require("engram")` junto con `herdr` y `git`, así que `./swarm` no arranca si falta.
 
-- `./swarm` exporta `ENGRAM_PROJECT` para cada workspace de herdr, con el mismo valor (el nombre del directorio raíz del proyecto) para los cuatro roles y sus cuatro worktrees distintos. Esto evita que la detección automática de Engram por directorio de trabajo (`cwd`) invente un proyecto de memoria diferente por worktree.
+- `./swarm` exporta `ENGRAM_PROJECT` para cada workspace de herdr, con el mismo valor (el nombre del directorio raíz del proyecto) para todos los roles. Esto evita que la detección automática de Engram por directorio de trabajo (`cwd`) invente un proyecto de memoria diferente por worktree.
 - Los agentes usan la CLI de `engram` (`engram context`, `engram search`, `engram save`, ...) en vez de depender de que cada backend tenga configurado el servidor MCP: `grok` y `hermes` no tienen soporte oficial de Engram, así que la CLI es el único camino que funciona igual para los siete backends soportados.
-- El protocolo completo (cuándo orientarse, cuándo guardar, cómo usar `topic_key`) vive en `template/swarmforge/scripts/shared-articles/memory.prompt` y lo obedecen los cuatro roles vía la constitución.
+- El protocolo completo (cuándo orientarse, cuándo guardar, cómo usar `topic_key`) vive en `template/swarmforge/scripts/shared-articles/memory.prompt` y lo reciben los roles vía la constitución.
 - Bootstrap de un proyecto nuevo: si `engram search ... --project "$ENGRAM_PROJECT"` no devuelve nada, el specifier es quien crea la primera memoria (`engram save "Project overview" ... --type architecture --topic architecture/overview --project "$ENGRAM_PROJECT"`) una vez aprobada la primera spec. Ese primer `save` es lo que da de alta el proyecto en Engram; el resto de los roles lo encuentran después solo por compartir el mismo `ENGRAM_PROJECT`, sin que el handoff tenga que transportar el contenido de la memoria.
 - `--project "$ENGRAM_PROJECT"` es obligatorio en cada llamada a `engram`: lo comprobé contra una instalación real y sin el flag explícito, `save`/`search`/`context` no aíslan por proyecto (un `save` sin `--project` queda huérfano, sin proyecto asignado). El env var por sí solo no alcanza.
 
 ## Configuración por rol
 
-`swarm-init` pregunta para `specifier`, `coder`, `reviewer` y `architect`, en este orden: backend (`claude`, `codex`, `copilot`, `grok`, `opencode` o `pi`), modelo y nivel de thinking/effort. Los cuatro roles pueden usar backends distintos.
+`swarm-init` pregunta por backend, modelo y thinking/effort para `specifier`, `coder` y `reviewer`, y también para `architect` si elegís el equipo de 4. En carriles, las filas de `coder` y `reviewer` se expanden en código a los roles numerados; usá los nombres sin numerar con `swarm-kura change`.
 
 Al elegir OpenCode, aparece un menú de modelos legible (por ejemplo, `OpenCode Go — Kimi K3`); el inicializador guarda internamente su identificador canónico sin espacios (`opencode-go/kimi-k3`). El catálogo local está en `provider-models.tsv` (columnas `agent`, `provider`, `provider_label`, `model_id`, `model_label`; cubre los siete agentes soportados, no solo OpenCode); se actualiza deliberadamente en `swarm-local`, no mediante una descarga durante la inicialización.
 

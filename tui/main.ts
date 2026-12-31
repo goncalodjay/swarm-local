@@ -72,10 +72,8 @@ async function runTui(rootSpan: { update: (attrs: Record<string, unknown>) => vo
       // The app owns quitting so it can restore the terminal and flush
       // traces first.
       exitOnCtrlC: false,
-      // Mouse reporting is on by default in OpenTUI. On Windows consoles its
-      // SGR reports (ESC [ < b ; x ; y M) reach stdin without the ESC byte,
-      // so they arrive as printable keys and swallow arrows and Enter.
-      useMouse: false,
+      // Windows consoles can deliver SGR mouse reports without the ESC byte.
+      useMouse: process.platform !== "win32",
     });
   } catch (err) {
     log.fatal({ event: "renderer_start_failed", err }, "cannot start renderer");
@@ -86,7 +84,10 @@ async function runTui(rootSpan: { update: (attrs: Record<string, unknown>) => vo
   }
   renderer.setBackgroundColor(theme.bgBase);
 
-  const mount = new FrameMount(renderer, theme);
+  const mount = new FrameMount(renderer, theme, (action) => {
+    if (action.type === "open-document") app.openDocument(action.document);
+    queueMicrotask(render);
+  });
   const render = (): void => {
     try {
       mount.update(frameModel(app));

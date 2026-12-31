@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { App, HERDR_STALE_POLLS, STARTUP_TIMEOUT_MS, WAKE_TIMEOUT_MS, type AgentExit, type Alerts, type TuiIO } from "../src/app.ts";
 import { findAgentForRole, type HerdrAgent } from "../src/herdr.ts";
 import { parseHistory } from "../src/history.ts";
+import { currentPlan, type PlanDocument, type PlanView } from "../src/plan.ts";
 import { frameModel } from "../src/render.ts";
 import { menuItemIndex, menuItems } from "../src/menu.ts";
 import type { AttachResult, AttachTarget, HandoffSnapshot, Lifecycle, LogFields, Role, TerminalSize } from "../src/types.ts";
@@ -63,6 +64,14 @@ class FakeIO implements TuiIO {
   lastAnswers: Record<string, string> = {};
   readGroup() {
     return null;
+  }
+  plan: PlanView | null = null;
+  documents: Record<string, string> = {};
+  readPlan(): PlanView | null {
+    return this.plan;
+  }
+  readDocument(document: PlanDocument): string | null {
+    return this.documents[document.path] ?? null;
   }
   readHistory() {
     return parseHistory(this.historyText);
@@ -754,6 +763,18 @@ test("enter on a role menu item moves focus to agents and selects it", async () 
   assert.equal(app.selection, 1);
 });
 
+test("enter on a compact lane menu item drills into its coder", async () => {
+  const io = new FakeIO();
+  io.roles = ["specifier", "coder-1", "reviewer-1", "coder-2", "reviewer-2"].map(makeRole);
+  const app = new App(io);
+  app.start();
+  app.focus = "menu";
+  app.menuFocus = menuItemIndex(menuItems(app.roles), "lane-2");
+  await app.press("enter");
+  assert.equal(app.focus, "agents");
+  assert.equal(app.agents[app.selection]?.role, "coder-2");
+});
+
 test("the footer hint is transient and clears on the next key", async () => {
   const io = new FakeIO();
   const app = new App(io);
@@ -965,4 +986,105 @@ test("while the human is in a terminal the TUI keeps telling the scheduler, and 
   const before = io.attachedMarks.length;
   app.poll();
   assert.equal(io.attachedMarks.length, before);
+});
+
+function planFixture(io: FakeIO): void {
+  io.roles = ["specifier", "coder-1", "reviewer-1"].map(makeRole);
+  io.plan = currentPlan(JSON.stringify({
+    id: "billing", title: "Billing", status: "approved", general_file: "general.md",
+    features: [{ id: "api", lane: 1, status: "review" }],
+  }), ["01-api.md"]);
+  io.documents = {
+    "general.md": Array.from({ length: 80 }, (_, index) => `general ${index + 1}`).join("\n"),
+    "features/01-api.md": Array.from({ length: 60 }, (_, index) => `slice ${index + 1}`).join("\n"),
+  };
+}
+
+test("p and o open complete plan Markdown, scroll, and close without quitting", async () => {
+  const io = new FakeIO();
+  planFixture(io);
+  const app = new App(io);
+  app.start();
+  app.selection = 1;
+
+  await app.press("p");
+  assert.equal(app.documentView?.title, "general.md");
+  assert.equal(frameModel(app).documentView?.lines.length, 80);
+  assert.equal(frameModel(app).documentView?.lines.at(-1), "general 80");
+  await app.press("j");
+  assert.equal(app.documentView?.scroll, 1);
+  await app.press("G");
+  assert.ok((app.documentView?.scroll ?? 0) > 1);
+  await app.press("home");
+  assert.equal(app.documentView?.scroll, 0);
+  await app.press("esc");
+  assert.equal(app.documentView, null);
+
+  await app.press("o");
+  assert.equal(app.documentView?.title, "01-api.md");
+  assert.equal(frameModel(app).documentView?.lines.length, 60);
+  assert.equal(frameModel(app).documentView?.lines.at(-1), "slice 60");
+  await app.press("quit");
+  assert.equal(app.documentView, null);
+  assert.equal(io.quitCalled, false);
+});
+
+test("o follows a reused lane and does not reopen its old PR slice when the lane is free", async () => {
+  const io = new FakeIO();
+  planFixture(io);
+  const old = { id: "api", lane: 1, status: "awaiting_merge", pr_url: "https://example.test/pr/1" };
+  const next = { id: "ui", lane: 1, status: "awaiting_merge" };
+  function setPlan(features: object[]) {
+    io.plan = currentPlan(JSON.stringify({
+      id: "billing", title: "Billing", status: "approved", general_file: "general.md", features,
+    }), ["01-api.md", "02-ui.md"]);
+  }
+  io.documents["features/02-ui.md"] = "# UI\n\nFull Markdown";
+  setPlan([old, next]);
+  const app = new App(io);
+  app.start();
+  app.selection = 2;
+
+  await app.press("o");
+  assert.equal(app.documentView?.title, "02-ui.md");
+  assert.deepEqual(frameModel(app).documentView?.lines, ["# UI", "", "Full Markdown"]);
+  await app.press("esc");
+
+  setPlan([old, { ...next, pr_url: "https://example.test/pr/2" }]);
+  app.refreshAgents();
+  await app.press("o");
+  assert.equal(app.documentView, null);
+  assert.equal(app.hint, "No generated slice for the selected role");
+});
+
+test("Markdown cannot inject terminal controls", async () => {
+  const io = new FakeIO();
+  planFixture(io);
+  io.documents["general.md"] = "# General\u001b[2J\r\nline\u0007\u001b]0;bad\u0007";
+  const app = new App(io);
+  app.start();
+
+  await app.press("p");
+  const lines = frameModel(app).documentView?.lines ?? [];
+  assert.equal(lines.length, 2);
+  assert.ok(lines.every((line) => !/[\u0000-\u001f\u007f-\u009f]/.test(line)));
+  assert.ok(lines[1]?.includes("line"));
+});
+
+test("long Markdown wraps before scroll bounds so its tail stays reachable", async () => {
+  const io = new FakeIO();
+  planFixture(io);
+  io.size = { cols: 80, rows: 24 };
+  io.documents["general.md"] = `${"word ".repeat(40)}last`;
+  const app = new App(io);
+  app.start();
+
+  await app.press("p");
+  const wrapped = frameModel(app).documentView?.lines ?? [];
+  assert.ok(wrapped.length > 2);
+  assert.ok(wrapped.every((line) => line.length <= 74));
+  await app.press("G");
+  const view = frameModel(app).documentView!;
+  const visible = view.lines.slice(view.scroll, view.scroll + 16);
+  assert.ok(visible.some((line) => line.includes("last")));
 });

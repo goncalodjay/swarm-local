@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { parseKey } from "../src/keys.ts";
+import { keyFromParsed, parseKey } from "../src/keys.ts";
 
 test("parseKey maps arrow keys to directions", () => {
   assert.equal(parseKey("\u001b[A"), "up");
@@ -43,4 +43,11 @@ test("parseKey maps vim and jump keys", () => {
 test("parseKey returns null for unhandled input", () => {
   assert.equal(parseKey("x"), null);
   assert.equal(parseKey(""), null);
+});
+
+test("p and o map to plan and slice document actions", () => {
+  assert.equal(parseKey("p"), "p");
+  assert.equal(parseKey("o"), "o");
+  assert.equal(keyFromParsed({ name: "p", ctrl: false, shift: false }), "p");
+  assert.equal(keyFromParsed({ name: "o", ctrl: false, shift: false }), "o");
 });

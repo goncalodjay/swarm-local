@@ -49,3 +49,45 @@ test("the full history view has the last answer and every message, newest first"
   assert.ok(lines.includes("  - src/auth.ts: valida la API key."));
   assert.deepEqual(historyViewLines("architect", [], null), ["No messages from this agent yet."]);
 });
+
+test("history retains plan identity and recent messages stay under the active plan", () => {
+  const entries = parseHistory([
+    { ...LINES[1], plan: "previous", task: "old-api" },
+    { ...LINES[1], at: "2026-12-03T11:00:00Z", plan: "billing", task: "api" },
+  ].map((line) => JSON.stringify(line)).join("\n"));
+
+  assert.deepEqual(entries.map((entry) => entry.plan), ["previous", "billing"]);
+  assert.equal(entryHeading(entries[1]!), "12-03 11:00  coder → reviewer  billing/api");
+  const recent = recentLines("coder", entries, {}, "billing").map((line) => line.text);
+  assert.ok(recent.some((line) => line.includes("billing/api")));
+  assert.ok(!recent.some((line) => line.includes("old-api")));
+  assert.ok(historyViewLines("coder", entries, null).some((line) => line.includes("previous/old-api")));
+});
+
+test("lane history displays each delivered note once in reverse append order", () => {
+  const note = { from: "specifier", to: ["coder-1", "reviewer-2"], type: "note", commit: "", verdict: "" };
+  const entries = parseHistory([
+    { ...note, at: "2026-12-03T11:00:00Z", plan_id: "previous", task: "api", message: "Old plan" },
+    { ...note, at: "2026-12-03T11:01:00Z", plan_id: "billing", task: "api", tasks: ["api"], message: "First delivery" },
+    { ...note, at: "2026-12-03T10:59:00Z", plan_id: "billing", task: "", tasks: ["api", "ui"], message: "Second delivery" },
+    { ...note, at: "2026-12-03T10:59:00Z", plan_id: "billing", task: "ui", tasks: ["ui"], message: "Third delivery" },
+  ].map((entry) => JSON.stringify(entry)).join("\n"));
+  const current = [
+    "12-03 10:59  specifier → coder-1,reviewer-2  billing/ui",
+    "12-03 10:59  specifier → coder-1,reviewer-2  billing/[api, ui]",
+    "12-03 11:01  specifier → coder-1,reviewer-2  billing/api",
+  ];
+  assert.deepEqual(recentLines("coder-1", entries, {}, "billing").map((line) => line.text), [
+    "Recent messages (h: full history):",
+    `  ${current[0]}`, "    Third delivery",
+    `  ${current[1]}`, "    Second delivery",
+    `  ${current[2]}`, "    First delivery",
+  ]);
+  assert.deepEqual(historyViewLines("reviewer-2", entries, null), [
+    "Messages (4), newest first:", "",
+    current[0], "  Third delivery", "",
+    current[1], "  Second delivery", "",
+    current[2], "  First delivery", "",
+    "12-03 11:00  specifier → coder-1,reviewer-2  previous/api", "  Old plan", "",
+  ]);
+});

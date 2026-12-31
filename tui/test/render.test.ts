@@ -14,10 +14,12 @@ import {
   renderError,
   renderTooSmall,
   frameModel,
+  agentPanelRows,
   type FrameModel,
 } from "../src/render.ts";
 import type { App, TuiIO } from "../src/app.ts";
 import type { AgentState, Role, TerminalSize } from "../src/types.ts";
+import { currentPlan } from "../src/plan.ts";
 import { agent, roles } from "./helpers/model.ts";
 
 test("markerGlyph renders distinct glyphs", () => {
@@ -119,6 +121,7 @@ test("renderDetailPane handles null agent", () => {
 test("renderFooter lists keybindings", () => {
   const footer = renderFooter("normal", null, false);
   assert.ok(footer.includes("Enter"));
+  assert.ok(footer.includes("p/o docs"));
   assert.ok(footer.includes("q"));
   assert.ok(footer.includes("Ctrl+k"));
 });
@@ -202,6 +205,7 @@ test("renderLegend covers every status marker", () => {
   for (const glyph of [markerGlyph("spinner"), markerGlyph("dot"), markerGlyph("waiting")]) {
     assert.ok(legend.includes(glyph), `legend missing ${glyph}`);
   }
+  assert.ok(legend.includes("○ PR pending"));
 });
 
 test("renderFooter switches to the prefix footer in prefix mode", () => {
@@ -219,4 +223,64 @@ test("renderFooter shows a transient hint when present", () => {
 test("renderFooter shows the close hint while the help overlay is open", () => {
   assert.ok(renderFooter("normal", null, true).includes("close help"));
 });
+
+const LANE_PLAN = currentPlan(JSON.stringify({
+  id: "billing", title: "Billing lanes", status: "approved", general_file: "general.md",
+  features: [
+    { id: "api", lane: 1, status: "awaiting_merge", pr_url: "https://example.test/pr/1" },
+    { id: "ui", lane: 2, status: "review" },
+    { id: "worker", lane: 1, status: "awaiting_merge" },
+  ],
+}), ["01-api.md", "02-ui.md", "03-worker.md"]);
+
+function laneAgents(): AgentState[] {
+  const laneRoles = [roles[0], roles[1], roles[2], roles[1], roles[2]].map((role, index) => ({
+    ...role,
+    role: ["specifier", "coder-1", "reviewer-1", "coder-2", "reviewer-2"][index]!,
+  }));
+  return laneRoles.map((role, index) => agent(
+    role,
+    index === 3 ? "spinner" : index === 0 ? "waiting" : "dot",
+    null,
+  ));
+}
+
+test("lane rows show the occupying slice and role activity independently", () => {
+  const rows = agentPanelRows(laneAgents(), LANE_PLAN);
+  assert.deepEqual(rows.map((row) => row.kind === "lane" ? row.text : row.parts.rest.trim()), [
+    "specifier plan approved",
+    "Lane 1 · worker", "coder-1 finished", "reviewer-1 finished",
+    "Lane 2 · ui", "coder-2 working", "reviewer-2 finished",
+  ]);
+});
+
+test("the specifier distinguishes interview, awaiting approval and approved", () => {
+  const specifier = laneAgents()[0]!;
+  const draft = currentPlan(JSON.stringify({
+    id: "billing", title: "Billing lanes", general_file: "general.md", status: "draft", language: "en",
+    features: [{
+      id: "api", title: "Billing API", summary: "Create the billing interface", status: "pending",
+      depends_on: [], allowed_paths: ["src/api/**", "tests/api/**"],
+      acceptance: ["Consumers can create an invoice"], est_lines: 450,
+    }],
+  }), ["01-api.md"]);
+  const rows = (status: AgentState["status"], plan: typeof draft) => {
+    const [row] = agentPanelRows([{ ...specifier, status }, ...laneAgents().slice(1)], plan);
+    return row?.kind === "agent" ? row.parts.rest.trim() : null;
+  };
+  assert.equal(rows("working", null), "specifier interview");
+  assert.equal(rows("working", draft), "specifier awaiting approval");
+  assert.equal(rows("awaiting-reply", draft), "specifier awaiting approval");
+  assert.equal(rows(specifier.status, LANE_PLAN), "specifier plan approved");
+});
+
+test("quad roles keep their existing ungrouped rows", () => {
+  const rows = agentPanelRows(agentsForQuad(), null);
+  assert.deepEqual(rows.map((row) => row.kind), ["agent", "agent", "agent", "agent"]);
+  assert.ok(rows.every((row) => row.kind === "agent"));
+});
+
+function agentsForQuad(): AgentState[] {
+  return roles.map((role, index) => agent(role, index === 1 ? "spinner" : "blank", index === 1 ? "fix-login" : null));
+}
 

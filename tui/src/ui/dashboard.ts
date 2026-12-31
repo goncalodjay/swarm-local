@@ -16,7 +16,7 @@ import {
   helpLines,
   menuEntries,
   PANEL_WIDTH,
-  agentRowParts,
+  agentPanelRows,
   renderError,
   renderFooter,
   renderLegend,
@@ -27,6 +27,12 @@ import {
   type FrameModel,
 } from "../render.ts";
 import { statusColor, type Theme } from "../theme.ts";
+import { roleLane, type PlanDocument } from "../plan.ts";
+import { terminalText } from "../terminal.ts";
+
+export type DashboardAction = { type: "open-document"; document: PlanDocument };
+type ActionHandler = (action: DashboardAction) => void;
+const ignoreAction: ActionHandler = () => {};
 
 /** Minimum content the notice views need, in columns. */
 const NOTICE_WIDTH = 60;
@@ -36,13 +42,16 @@ interface TextSpec {
   content: string;
   fg: string;
   attributes?: number;
+  truncate?: boolean;
 }
 
 function text(renderer: CliRenderer, spec: TextSpec): TextRenderable {
   return new TextRenderable(renderer, {
     id: spec.id,
-    content: spec.content,
+    content: terminalText(spec.content),
     fg: spec.fg,
+    wrapMode: spec.truncate ? "none" : "word",
+    truncate: spec.truncate ?? false,
     ...(spec.attributes === undefined ? {} : { attributes: spec.attributes }),
   });
 }
@@ -129,9 +138,15 @@ function buildMenuBar(renderer: CliRenderer, theme: Theme, model: FrameModel): R
 
 function buildAgentsPanel(renderer: CliRenderer, theme: Theme, model: FrameModel): Renderable {
   const focused = model.focus === "agents";
+  const panelRows = agentPanelRows(
+    model.agents,
+    model.activePlan ?? null,
+    model.selection,
+    model.spinnerFrame,
+  );
   const box = new BoxRenderable(renderer, {
     id: "agents",
-    width: PANEL_WIDTH,
+    width: panelRows.some((row) => row.kind === "lane") ? PANEL_WIDTH + 5 : PANEL_WIDTH,
     border: true,
     borderColor: borderColorFor(theme, focused),
     title: "Agents",
@@ -141,27 +156,38 @@ function buildAgentsPanel(renderer: CliRenderer, theme: Theme, model: FrameModel
     paddingLeft: 1,
     paddingRight: 1,
   });
-  for (const [index, agent] of model.agents.entries()) {
-    const selected = index === model.selection;
+  for (const [index, panelRow] of panelRows.entries()) {
+    if (panelRow.kind === "lane") {
+      box.add(text(renderer, {
+        id: `lane-${index}`,
+        content: panelRow.text,
+        fg: theme.accentPrimarySoft,
+        attributes: TextAttributes.BOLD,
+      }));
+      continue;
+    }
+    const agentIndex = panelRow.agentIndex;
+    const agent = model.agents[agentIndex]!;
+    const selected = agentIndex === model.selection;
     const row = new BoxRenderable(renderer, {
-      id: `agent-row-${index}`,
+      id: `agent-row-${agentIndex}`,
       height: 1,
       flexDirection: "row",
       backgroundColor: selected ? theme.bgSelection : theme.bgSurface,
     });
-    const parts = agentRowParts(agent, selected, model.spinnerFrame);
+    const parts = panelRow.parts;
     const fg = selected ? theme.fgEmphasis : theme.fgDefault;
     const attrs = selected ? { attributes: TextAttributes.BOLD } : {};
-    const selector = text(renderer, { id: `agent-${index}-sel`, content: parts.selector, fg, ...attrs });
+    const selector = text(renderer, { id: `agent-${agentIndex}-sel`, content: parts.selector, fg, ...attrs });
     // The glyph carries the status color; its shape alone still tells
     // working (braille) from waiting (turning circle) without color.
     const glyph = text(renderer, {
-      id: `agent-${index}-glyph`,
+      id: `agent-${agentIndex}-glyph`,
       content: parts.glyph,
       fg: statusColor(theme, agent.status),
       attributes: TextAttributes.BOLD,
     });
-    const rest = text(renderer, { id: `agent-${index}`, content: parts.rest, fg, ...attrs });
+    const rest = text(renderer, { id: `agent-${agentIndex}`, content: parts.rest, fg, truncate: true, ...attrs });
     selector.flexShrink = 0;
     glyph.flexShrink = 0;
     rest.flexShrink = 1;
@@ -179,7 +205,7 @@ function detailLineColor(theme: Theme, line: DetailLine): string {
   return theme.fgDefault;
 }
 
-function buildDetailPanel(renderer: CliRenderer, theme: Theme, model: FrameModel): Renderable {
+function buildDetailPanel(renderer: CliRenderer, theme: Theme, model: FrameModel, onAction: ActionHandler): Renderable {
   const focused = model.focus === "detail";
   const agent = model.agents[model.selection] ?? null;
   const box = new BoxRenderable(renderer, {
@@ -194,15 +220,23 @@ function buildDetailPanel(renderer: CliRenderer, theme: Theme, model: FrameModel
     paddingLeft: 1,
     paddingRight: 1,
   });
-  const sections = [model.group ?? [], model.recent].filter((section) => section.length > 0);
+  const sections = [model.group ?? [], model.plan ?? [], model.recent].filter((section) => section.length > 0);
   const lines = [...detailLines(agent), ...sections.flatMap((section) => [{ text: "", tone: "muted" as const }, ...section])];
   for (const [index, line] of lines.entries()) {
-    box.add(text(renderer, {
+    const renderable = text(renderer, {
       id: `detail-${index}`,
       content: line.text,
       fg: detailLineColor(theme, line),
       ...(line.tone === "muted" ? { attributes: TextAttributes.DIM } : {}),
-    }));
+      truncate: true,
+    });
+    if (line.document) {
+      const document = line.document;
+      renderable.onMouseUp = (event) => {
+        if (event.button === 0) onAction({ type: "open-document", document });
+      };
+    }
+    box.add(renderable);
   }
   return box;
 }
@@ -238,6 +272,37 @@ function buildHistoryPanel(
   return box;
 }
 
+function buildDocumentPanel(
+  renderer: CliRenderer,
+  theme: Theme,
+  view: NonNullable<FrameModel["documentView"]>,
+  rows: number,
+): Renderable {
+  const box = new BoxRenderable(renderer, {
+    id: "document",
+    flexGrow: 1,
+    border: true,
+    borderColor: theme.borderFocus,
+    title: `Plan — ${view.title}  (↑/↓ scroll · p/Esc close)`,
+    titleColor: theme.accentPrimary,
+    backgroundColor: theme.bgSurface,
+    flexDirection: "column",
+    paddingLeft: 1,
+    paddingRight: 1,
+  });
+  const visible = view.lines.slice(view.scroll, view.scroll + Math.max(1, rows - 8));
+  for (const [index, line] of visible.entries()) {
+    const heading = /^#{1,6}\s/.test(line);
+    box.add(text(renderer, {
+      id: `document-${index}`,
+      content: line,
+      fg: heading ? theme.fgEmphasis : theme.fgDefault,
+      ...(heading ? { attributes: TextAttributes.BOLD } : {}),
+    }));
+  }
+  return box;
+}
+
 function buildFooter(renderer: CliRenderer, theme: Theme, model: FrameModel): Renderable {
   const box = new BoxRenderable(renderer, {
     id: "footer",
@@ -254,7 +319,7 @@ function buildFooter(renderer: CliRenderer, theme: Theme, model: FrameModel): Re
   }
   box.add(text(renderer, {
     id: "legend",
-    content: renderLegend(model.spinnerFrame),
+    content: renderLegend(model.spinnerFrame, model.roles.some((role) => roleLane(role.role) !== null)),
     fg: theme.fgMuted,
     attributes: TextAttributes.DIM,
   }));
@@ -262,6 +327,7 @@ function buildFooter(renderer: CliRenderer, theme: Theme, model: FrameModel): Re
     id: "footer-keys",
     content: renderFooter(model.mode, model.hint, model.helpOpen, model.detachHint),
     fg: model.hint === null ? theme.fgDefault : theme.accentSecondary,
+    truncate: true,
   }));
   return box;
 }
@@ -337,7 +403,7 @@ function buildNotice(
  * The caller owns the returned renderable and must destroy it before
  * building the next frame.
  */
-export function buildFrame(renderer: CliRenderer, theme: Theme, model: FrameModel): Renderable {
+export function buildFrame(renderer: CliRenderer, theme: Theme, model: FrameModel, onAction: ActionHandler = ignoreAction): Renderable {
   if (model.view === "error") {
     const [title, , ...rest] = renderError(model.errorMessage);
     return buildNotice(renderer, theme, title ?? "Error", rest, theme.statusError);
@@ -373,11 +439,13 @@ export function buildFrame(renderer: CliRenderer, theme: Theme, model: FrameMode
     gap: 1,
     backgroundColor: theme.bgBase,
   });
-  if (model.historyView) {
+  if (model.documentView) {
+    body.add(buildDocumentPanel(renderer, theme, model.documentView, model.terminalSize.rows));
+  } else if (model.historyView) {
     body.add(buildHistoryPanel(renderer, theme, model.historyView, model.terminalSize.rows));
   } else {
     body.add(buildAgentsPanel(renderer, theme, model));
-    body.add(buildDetailPanel(renderer, theme, model));
+    body.add(buildDetailPanel(renderer, theme, model, onAction));
   }
   root.add(body);
 
@@ -400,10 +468,11 @@ export class FrameMount {
   constructor(
     private readonly renderer: CliRenderer,
     private readonly theme: Theme,
+    private readonly onAction: ActionHandler = ignoreAction,
   ) {}
 
   update(model: FrameModel): void {
-    const next = buildFrame(this.renderer, this.theme, model);
+    const next = buildFrame(this.renderer, this.theme, model, this.onAction);
     const previous = this.current;
     this.renderer.root.add(next);
     this.current = next;

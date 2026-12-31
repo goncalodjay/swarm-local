@@ -1,14 +1,14 @@
 # Guía completa de SwarmForge local: arquitectura, agentes, prompts, handoffs, sesiones y operación
 
-> **Qué describe este documento:** el código que existe en `C:/dev/swarm-local`, incluyendo los cambios locales sin commit presentes al realizar la revisión. No es una descripción idealizada del diseño ni una transcripción de conversaciones anteriores.
+> **Cómo leer esta guía:** el recorrido detallado del equipo de 4 conserva el contexto de la revisión original en `C:/dev/swarm-local`. La guía operativa de carriles se basa en la plantilla, la ayuda del CLI y la TUI; no es una prueba en vivo.
 >
 > **Repositorio remoto configurado:** `https://github.com/goncalodjay/swarm-local.git`.
 >
 > **Punto de referencia del historial:** `3210131` — `fix(swarm): harden the daemon, sync and agent wake-ups on Windows`.
 >
-> **Fecha de verificación:** 5 de noviembre de 2026, UTC. Las fechas de la cronología son las que registra Git.
+> **Fecha de la revisión original:** 5 de noviembre de 2026, UTC. Las fechas de la cronología son las que registra Git.
 >
-> **Alcance de la comprobación:** lectura del código, prompts, scripts, configuración, workflows, historial y pruebas locales. No se iniciaron agentes reales, no se consumieron modelos, no se consultaron credenciales ni se publicaron ramas o PRs. Las integraciones se distinguen entre implementadas, configuradas y efectivamente verificadas.
+> **Alcance de la revisión original:** lectura del código, prompts, scripts, configuración, workflows, historial y pruebas locales. No se iniciaron agentes reales, no se consumieron modelos, no se consultaron credenciales ni se publicaron ramas o PRs. Las integraciones se distinguen entre implementadas, configuradas y efectivamente verificadas.
 
 ## Índice de lectura
 
@@ -46,7 +46,16 @@
 
 Este proyecto es un **orquestador local de agentes de programación**. No implementa un modelo de inteligencia artificial propio. Arranca programas externos de agentes, les entrega instrucciones de rol, les asigna carpetas de trabajo y hace que se transfieran tareas por un protocolo controlado.
 
-El circuito normal es:
+Elegí el equipo al instalar:
+
+| Equipo | Flujo |
+| --- | --- |
+| **4 agentes** (`--team 4`, opción predeterminada del menú) | Specifier, coder, reviewer y architect, una feature a la vez. El diagrama y el recorrido detallado de esta guía describen este equipo salvo donde se indique lo contrario. |
+| **Carriles** (`--team lanes`) | Un specifier y de 1 a 3 pares coder/reviewer. El daemon despacha los slices aprobados, y cada par trabaja con terminales y sesiones propias. Ver [flujo paralelo y dependencias](#107-despacho-por-carriles-y-dependencias). |
+
+El equipo de dos agentes se retiró. No se convierte por actualización; para recuperar trabajo e instalar carriles, seguí la [migración a una copia nueva](lane-setup.md#migrating-a-legacy-two-agent-installation).
+
+El circuito del **equipo de 4** es:
 
 ```text
 Persona
@@ -136,7 +145,7 @@ Un **checkout** es una carpeta de archivos de un repositorio Git.
 
 Un **worktree** es otro checkout del mismo repositorio. Tiene sus propios archivos y rama, pero comparte la base de objetos de Git. Eso permite pasar un hash de commit entre roles sin copiar todo el código por un canal de mensajes.
 
-En esta configuración:
+En la configuración de 4 agentes de este repositorio:
 
 - El specifier usa la carpeta principal.
 - El coder usa `.worktrees/coder`.
@@ -147,7 +156,7 @@ El valor `master` en la columna worktree significa **checkout principal**. No ob
 
 ### 2.4 Plan, feature y task
 
-El **plan** define el módulo completo.
+El **plan** define el módulo completo. En carriles, se habla de *slice* para cada entrega chica modelada como un elemento de `features` en `plan.json`.
 
 Una **feature** es una entrega vertical: comportamiento, pruebas y alcance que se pueden revisar y mergear como una unidad.
 
@@ -157,7 +166,7 @@ El header **`task:`** identifica la tarea en el protocolo. Para una feature del 
 
 `done_with_current.sh` marca **un mensaje recibido** como completado.
 
-El handoff del architect al specifier declara **el cierre técnico** y lleva la feature a `awaiting_merge`.
+En el equipo de 4, el handoff del architect al specifier declara **el cierre técnico** y lleva la feature a `awaiting_merge`. En carriles, lo hace el `pass` del reviewer del carril.
 
 El merge del PR por la persona lleva la feature a `merged`.
 
@@ -403,7 +412,7 @@ window <rol> <backend> <worktree> [task|batch] [argumentos del CLI...]
 ```
 
 - `window` es la directiva que reconoce el parser.
-- El rol determina el archivo `roles/<rol>.prompt`.
+- El tipo de rol determina el archivo `roles/<tipo>.prompt` (por ejemplo, `coder-2` usa `coder.prompt`).
 - El backend debe pertenecer a los ocho admitidos.
 - `master` y `none` significan carpeta principal.
 - Si no aparece `task` o `batch`, el modo predeterminado es `task`.
@@ -419,6 +428,8 @@ Por lo tanto:
 Los nombres se documentan como **valores de configuración**, no como modelos cuya disponibilidad se haya validado mediante una petición real.
 
 Esta configuración no contiene los flags de autoaprobación de permisos que puede agregar el wizard. No se debe asumir que las herramientas se aprobarán automáticamente en estos agentes: también interviene la configuración propia de cada CLI.
+
+En carriles, `lanes N` y las filas sin numerar (`specifier`, `coder`, `reviewer`) son la fuente de verdad. El parser expande `coder` y `reviewer` a `coder-1..N` y `reviewer-1..N`. No escribas las filas numeradas a mano; con `swarm-kura change` usá los nombres sin numerar. Ver [configuración de carriles](lane-setup.md#emitted-configuration).
 
 ### 5.1 Restricciones del parser
 
@@ -473,11 +484,9 @@ No es correcto describir este instalador como completamente offline: puede desca
 
 [swarm-init](../swarm-init) pregunta:
 
-1. Lenguajes del proyecto.
-2. Si se autoaprueban herramientas.
-3. Backend de cada rol.
-4. Proveedor y modelo.
-5. Thinking/effort cuando aplica.
+- Lenguajes del proyecto y autoaprobación de herramientas.
+- Equipo: `4 agentes` o `Carriles`; con el segundo, cantidad de carriles (1 a 3, 3 por defecto).
+- Backend, modelo y thinking/effort por tipo de rol, no por carril numerado.
 
 Después:
 
@@ -495,7 +504,7 @@ Ejemplo:
 ./swarm-init --languages "TypeScript, Python" /ruta/al/proyecto
 ```
 
-Indicar lenguajes no evita el wizard de los roles.
+Indicar lenguajes no evita el wizard de los roles. Si ya sabés que querés carriles, usá `swarm-kura init --team lanes --lanes 3 /ruta/al/proyecto`. Ver [instalación y uso](lane-setup.md).
 
 ### 6.4 Descubrimiento de modelos
 
@@ -524,7 +533,7 @@ El estado histórico de una credencial no siempre representa su salud actual. Po
 
 La actualización:
 
-- Conserva elecciones de backend/modelo de roles vigentes.
+- Conserva el equipo, la cantidad de carriles si aplica y las elecciones de backend/modelo de los roles vigentes. Si detecta el equipo retirado de dos agentes, rechaza la actualización del proyecto sin convertirlo ni reemplazar su estado; `--yes` no lo habilita.
 - Reconcilia roles nuevos y obsoletos.
 - Reemplaza scripts, prompts de plantilla, constitución, launchers y toolchain.
 - Conserva bandejas, logs, sesiones y trabajo de los roles vigentes.
@@ -610,9 +619,10 @@ El orden de ensamblado es:
 1. `swarmforge/constitution.prompt`.
 2. `swarmforge/constitution/articles/*.prompt`, ordenados por nombre.
 3. `swarmforge/scripts/shared-articles/*.prompt`, ordenados por nombre.
-4. `swarmforge/roles/<rol>.prompt`.
-5. Las skills y subagentes que el banco le asigna al rol (ver 8.7).
-6. Una aclaración de que las instrucciones ya fueron cargadas.
+4. Reglas locales de arquitectura, si existen, y `swarmforge/roles/<tipo>.prompt`.
+5. Las skills y subagentes que el banco le asigna al tipo de rol (ver 8.7).
+6. En un arranque de slice de carriles, el contexto del plan (`general.md` y la especificación de ese slice).
+7. Una aclaración de que las instrucciones ya fueron cargadas.
 
 Secciones separadas por `---` terminan en:
 
@@ -664,7 +674,7 @@ El `PATH` incluye:
 3. PATH existente.
 4. Raíz del proyecto al final, para encontrar `swarm` sin tapar comandos del sistema.
 
-Luego hace `cd` al worktree asignado.
+Luego hace `cd` al worktree del rol. En carriles, ese worktree aloja su bandeja y sesión, pero coder y reviewer trabajan por turnos en `.worktrees/wave-N`, la carpeta indicada por `work_in <carpeta> <commit>`. El launcher exporta `SWARMFORGE_LANE` y `SWARMFORGE_PORT_BASE`; en `general.md`, definí cómo usarlos para separar puertos, bases de datos y otros recursos.
 
 ### 8.5 Por qué se genera un `.sh`
 
@@ -682,11 +692,9 @@ Esto evita depender de `cat` en el PATH del pane. Además, en un arranque fresco
 
 ### 8.6 Un límite importante del ensamblado
 
-`_write_agent_instruction()` lee los prompts desde el worktree del rol. `sync_worktree_scripts()` copia scripts y toolchain, **no el árbol completo de constitución y roles**.
+Al arrancar, `sync_worktree_scripts()` copia los prompts, la constitución y el banco de la instalación a los worktrees de los roles. El launcher lee desde el worktree del rol y elige el prompt por tipo. En carriles, agrega el contexto del slice desde el plan del checkout principal. No hace falta copiar prompts a mano ni transferir la conversación de otro carril.
 
-En este repositorio esos archivos están versionados y los nuevos worktrees nacen con ellos. En un destino con una instalación de `swarmforge/` todavía sin commit, o tras editar prompts solo en el principal, hay que comprobar que los worktrees efectivamente tengan la versión deseada. El ensamblador omite archivos que no existen en lugar de fallar por cada uno.
-
-Por eso, “cambié el prompt en el checkout principal” no prueba que todos los agentes ya lo hayan recibido. Una conversación reanudada tampoco se reinicializa de la misma manera que una fresca.
+No tomes ese ensamblado como aislamiento de seguridad: los procesos corren como el mismo usuario. Una conversación reanudada tampoco se reinicializa de la misma manera que una fresca.
 
 ### 8.7 El banco de skills y subagentes
 
@@ -704,7 +712,7 @@ Al lanzar un rol pasan dos cosas:
 | reviewer | `blast-radius`, `principle-fix-root-causes` | |
 | architect | `security-audit`, `latest-practices`, `modern-web-guidance` | |
 
-Esa tabla es la del equipo de 4. El equipo de 2 suma las skills `real-run` y `critical-properties` y los subagentes `swarm-coder`, `swarm-feature-reviewer`, `swarm-breaker` (opcional) y `swarm-architect` (solo arquitectura). Cada subagente recibe solo su encargo, nunca la constitución. Su modelo se fija con `subagent_model <cli> <modelo>` en `swarmforge.conf`; sin la línea, los de `claude` usan `sonnet`, los demás heredan el del rol y `inherit` lo desactiva.
+Esa tabla es la del equipo de 4. En carriles, el banco asigna skills por tipo de rol: por ejemplo, `real-run` al coder y al reviewer, y `security-audit` al reviewer. El `specifier` cuenta con `swarm-repo-explorer`. El coder y reviewer del carril no son subagentes: el daemon los arranca por separado. Para la configuración de modelos de subagentes, ver el [README](../README.md#subagentes-modelos-y-mcp).
 
 Los agentes arrancan con los servidores MCP de `swarmforge/mcp.json` (`{"mcpServers": {...}}`) y los demás bloqueados, con excepciones: en `hermes`, `copilot` y `grok` no se pueden bloquear (`./swarm` lo advierte), en `codex` no se bloquean los de plugins o perfiles y `pi`, si hay alguno que bloquear, queda sin ningún soporte MCP y solo con las extensiones de `~/.pi/agent/extensions` además de las integradas; el detalle por CLI está en el [README](../README.md#subagentes-modelos-y-mcp).
 
@@ -749,7 +757,7 @@ Su trabajo es descubrir y fijar:
 
 El prompt exige una pregunta por vez, recomendación concreta y espera de respuesta. También pide investigar el código antes de preguntar algo que el repositorio ya resuelve.
 
-La entrevista cubre el **módulo completo antes de dividirlo**.
+La entrevista cubre el **pedido completo antes de dividirlo**. Si hay varias features, el specifier distingue esas entregas y divide la feature grande en slices chicos, verticales y comprobables; no recorta el comportamiento acordado para cumplir un tamaño.
 
 ### 10.2 Registro de decisiones
 
@@ -838,7 +846,7 @@ No basta con escribir esos cinco encabezados vacíos.
 
 ### 10.5 Qué significa el objetivo de 400 líneas
 
-Es una guía para dimensionar **código de producción por feature**. No es un límite duro ni permiso para escribir una especificación incompleta.
+Es una estimación orientativa del **código de producción por slice chico**, no un límite del plan, de la feature general ni de la especificación. Si un slice necesita más líneas para ser correcto y coherente, puede superarla.
 
 La implementación avisa sobre tamaño y alcance, pero no rechaza automáticamente una entrega por superar 400 líneas.
 
@@ -864,16 +872,18 @@ No concatena las especificaciones de las otras features ni todo `decisions.md` p
 
 Esto reduce contexto, pero **no es una barrera de acceso**: los agentes corren como el mismo usuario y pueden leer archivos. “El coder solo ve su slice” describe la salida del helper, no una ACL.
 
-### 10.7 Grupos en paralelo, `plan status`, defectos y pendientes
+### 10.7 Despacho por carriles y dependencias
 
-El campo opcional `"group"` de una feature junta hasta 3 features seguidas, sin dependencias entre sí y con `allowed_paths` disjuntos. Solo el equipo de 2 las construye en paralelo; sin `group`, cada feature es un grupo de una.
+1. **Contratos primero.** Poné las interfaces, esquemas, rutas y archivos de registro compartidos en un slice base. Los slices que los necesiten lo declaran en `depends_on`. Los independientes no deben pisarse en `allowed_paths`, incluidos tests y documentación; reservá un slice de integración si queda trabajo compartido.
+2. **Aprobación y asignación.** Después de `swarm-kura plan approve`, el daemon prepara `feature/<plan>` y despacha solo si hay un carril libre, las dependencias están mergeadas y no se pisan rutas con ningún slice en `coding`, `review` o `awaiting_merge`. La aprobación fija referencias de entrega: base, destino y remoto. El código asigna `lane`; no lo escribas en el borrador.
+3. **Revisión por pares.** El coder entrega a su reviewer, no a otro carril. Un `fail` vuelve al mismo coder y conserva el contexto de retrabajo si el backend admite reanudar. Un `pass` va al specifier y el código publica el PR del slice (`swarm/<plan>/<slice>` → `feature/<plan>`). Cada slice nuevo empieza con contexto fresco. Abrir el PR libera el carril; el merge humano desbloquea dependencias.
+4. **Integración.** Solo después de mergear todos los PR chicos, el daemon abre el PR general a la rama destino. La suite de CI bloquea el merge según los checks requeridos; el agente revisor de CI comenta de manera consultiva. No mergea. Si hay que corregir un hallazgo, agregá un slice sobre `feature/<plan>`. Ver [configuración de CI](lane-ci.md).
 
-- `swarm-kura plan start <id>` inicia las pendientes del grupo sobre el mismo commit base, cada una en `.worktrees/wave-N` (un grupo de una usa el worktree del specifier).
-- Hay un handoff por feature. El swarm los retiene hasta que ninguna del grupo está en `coding`; el reviewer los recibe juntos, con `work_in <carpeta> <commit>` en vez de `merge_and_process`, y responde un veredicto por feature. Un `fail` devuelve solo esa.
-- El siguiente grupo empieza cuando todos los PR del actual están mergeados.
-- `swarm-kura plan status` muestra cada grupo con sus mergeadas, por feature estado, id, commits, PR, líneas, worktree y defectos, y el próximo grupo.
-- El header opcional `defects: <tipo>=<n>,...` del reviewer queda guardado en la feature. Las lecciones van a Engram en `lessons/<tipo>`.
-- Los `## Pendientes` de cada handoff se juntan en `.swarmforge/backlog.md`.
+**Ejemplo:** con 1 slice de contratos y 4 independientes, primero se ejecuta y mergea el de contratos. Con 3 carriles, arrancan 3 slices en paralelo; apenas abre un PR chico, el cuarto independiente puede entrar en el carril liberado si no se pisan sus rutas.
+
+**Plan siguiente (D9).** Abrir el PR general archiva el plan activo y permite aprobar otro. Si es independiente, parte de `master`. Si depende del anterior, indicá su id con `depends_on_plan` en `plan.json` y explicá la relación en `general.md`. El nuevo plan parte de `feature/<plan-anterior>` y su PR general espera al merge del anterior. Para conservar la historia fijada, mergeá el PR anterior con **merge commit**, no con squash.
+
+`swarm-kura plan status` informa la rama base, el destino y el plan anterior cuando están definidos; por slice muestra estado, carril, commits y PR cuando están disponibles, además de los próximos slices listos. El header opcional `defects: <tipo>=<n>,...` deja el conteo de defectos en la feature; las lecciones van a Engram en `lessons/<tipo>`. Los `## Pendientes` de cada handoff se juntan en `.swarmforge/backlog.md`.
 
 ## 11. Aprobación humana y controles de integridad
 
@@ -892,7 +902,7 @@ Desde tu terminal, fuera del agente:
 
 `approve` valida y registra la aprobación. No es un botón verbal: decirle al modelo “sí, aprobado” no produce por sí solo el registro de aprobación.
 
-Si `origin` es de GitHub, `plan approve` comprueba antes que `gh` esté instalado, con sesión y con permiso de push; si no, explica cómo arreglarlo y no aprueba. Sin red solo avisa, y `--skip-gh-check` lo saltea.
+En el equipo de 4, si `origin` es de GitHub, `plan approve` comprueba que `gh` esté instalado, con sesión y con permiso de push; si no, explica cómo arreglarlo y no aprueba. Sin red solo avisa, y `--skip-gh-check` lo saltea. En carriles la aprobación es local; el daemon se ocupa luego de la entrega.
 
 ### 11.2 Cómo distingue persona y agente
 
@@ -944,6 +954,8 @@ Si cambia el contenido aprobado, el siguiente inicio de feature se rechaza. Si c
 **Cuidado:** `approve()` también reinicia contadores y campos de ejecución de las features. No conviene usarlo como un “refresh” inocuo mientras hay una feature en plena publicación. Si el alcance cambia a mitad de trabajo, hay que coordinar la recuperación del estado, no ejecutar comandos a ciegas.
 
 ## 12. Handoff exclusivo del specifier al coder
+
+Este circuito corresponde al equipo de 4. En carriles, tras la aprobación el daemon genera el primer handoff del slice para `coder-N`; los handoffs de implementación y retrabajo se validan dentro del mismo carril.
 
 ### 12.1 No es simplemente una sugerencia del prompt
 
@@ -1163,7 +1175,7 @@ inbox/in_process/batch_<fecha>_<secuencia>/
 
 Imprime un `BATCH` y sus `BATCH_ITEM` en orden.
 
-“Batch” es una modalidad de consumo de mensajes, no un permiso para saltarse el orden del plan. El equipo de 4 trabaja una feature a la vez. En el equipo de 2, el reviewer recibe en un `BATCH` los handoffs de un grupo (10.7).
+“Batch” es una modalidad de consumo de mensajes, no un permiso para saltarse el orden del plan. El equipo de 4 trabaja una feature a la vez. En carriles, cada reviewer recibe el slice de su propio coder sin esperar los handoffs de otros carriles.
 
 ### 14.3 Cerrar el mensaje actual
 
@@ -1447,6 +1459,8 @@ El ruteo y estados sí se controlan en código; demostrar que las herramientas r
 
 ## 17. Publicación del PR, merge humano y siguiente feature
 
+El detalle que sigue corresponde al equipo de 4. Para los PR chicos y el PR general de carriles, ver [despacho por carriles](#107-despacho-por-carriles-y-dependencias).
+
 ### 17.1 Qué dispara la publicación
 
 Un `git_handoff` del architect dirigido únicamente al specifier, con `task` de feature, produce la transición:
@@ -1632,7 +1646,7 @@ Es orientativa en ese paso: la revisión puede seguir. El objetivo es corregir l
 ./swarm plan rebase crear-cliente
 ```
 
-**Advertencia:** el nombre puede llevar a confusión. La implementación no es simplemente `git rebase` que reaplica los commits. Coloca el worktree del coder sobre la base, preserva commits anteriores en refs cuando hace falta y vuelve la feature a `pending`.
+**Advertencia:** este comando no reaplica los commits como `git rebase`. Devuelve la feature a `pending`. En el equipo de 4 coloca el worktree del coder sobre la base y respalda los commits anteriores cuando hace falta. En [carriles](lane-delivery.md) no reinicia la carpeta del rol: el daemon prepara `wave-N` al reasignar el slice.
 
 Es un reinicio controlado del intento, no una promesa de conservar el trabajo aplicado en el árbol actual.
 
@@ -1729,6 +1743,8 @@ Lee `roles.tsv`, bandejas y `agents.json`, y consulta Herdr.
 
 No mantiene una segunda base de datos de tareas independiente. El dashboard es principalmente una vista del estado del runtime.
 
+En carriles, el estado del plan muestra si el specifier está en entrevista (`interview`), esperando aprobación (`awaiting approval`) o con plan aprobado (`plan approved`). Las filas de cada carril separan la etapa del slice (código, revisión o PR pendiente) de la actividad del proceso.
+
 Actualiza nominalmente cada segundo. El renderer apunta a 30 FPS, sin necesitar redibujar continuamente todo por actividad inexistente.
 
 ### 20.3 Entrar a un agente
@@ -1743,7 +1759,9 @@ Con Enter, la TUI:
 
 Suspender no es lo mismo que pausar solamente el loop: hay que salir del buffer alternativo y del modo raw para que Herdr controle bien la terminal.
 
-Un rol parked no se ofrece como una conversación viva a la que adjuntarse. El mensaje de indisponibilidad evita confundir eso con una caída de Herdr.
+Si el rol está estacionado, `Enter` pide al scheduler que lo despierte antes de entrar. Un segundo `Enter` mientras arranca abre su shell sin esperar.
+
+Para inspeccionar un carril, pasá al menú con `Tab` y elegí ese carril para enfocar su coder. Con las flechas pasás entre coder y reviewer; `Enter` entra a su terminal. `h` abre el historial del rol (última respuesta y mensajes), `p` abre el Markdown del plan general y `o` el del slice seleccionado, ambos de solo lectura. Ver [atajos del visor y del historial](lane-tui.md).
 
 ### 20.4 Tamaño mínimo y teclado
 
@@ -1876,6 +1894,8 @@ Los tests de aceptación de UI usan adaptadores/fixtures; no equivalen a poner c
 Los scripts ejecutan `.ts` con `node`; la versión/configuración de Node debe soportar ese uso. El requisito genérico de una documentación no sustituye probar los comandos en la versión instalada.
 
 ### 21.7 CI y distribución
+
+Para instalar [la CI de carriles](lane-ci.md), incluí `feature/**` en el filtro del workflow de **tests** si restringe ramas base, y configurá sus checks como requeridos. Copiá por separado `template/ci/feature-review.yml` a `.github/workflows/feature-review.yml` del proyecto. El reviewer consultivo del PR general usa el secreto `SWARMFORGE_REVIEW_API_KEY` y la variable `SWARMFORGE_REVIEW_MODEL`. No lo hagas requerido. Esta guía no acredita una ejecución real: validar con GitHub y el proveedor requiere cuentas configuradas y autorización para publicar.
 
 [ci.yml](../.github/workflows/ci.yml) hace sintaxis Bash, compile-check de Python, las suites Python en macOS (3.12) y en Linux (3.10 y 3.12), y el build y los tests de la TUI en Linux.
 
@@ -2181,7 +2201,7 @@ Para resolver divergencias: código actual → pruebas → configuración actual
 
 ## 24. Recorrido completo con un ejemplo
 
-Este ejemplo usa el módulo ficticio “Gestión de clientes”. Los nombres son ilustrativos; no afirma que el repositorio ya implemente ese módulo.
+Este ejemplo del **equipo de 4** usa el módulo ficticio “Gestión de clientes”. Los nombres son ilustrativos; no afirma que el repositorio ya implemente ese módulo.
 
 ### Paso 1: instalar en un proyecto destino
 
