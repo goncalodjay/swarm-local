@@ -9,7 +9,7 @@ import subprocess
 
 from swarm_python.handoff.format import header_field, set_header
 from swarm_python.handoff.inbox import batch_dirs, handoff_files, is_group_batch
-from swarm_python.handoff.project import inbox_dir, state_dir
+from swarm_python.handoff.project import inbox_dir, lane_mail_identity, state_dir
 from swarm_python.handoff.roles import role_known, role_receive_mode
 from swarm_python.handoff.timefmt import now_iso
 from swarm_python import team
@@ -53,23 +53,36 @@ def _unanswered_tasks(role, current_files):
     must reply but has sent nothing since it picked the handoff up. Matches by
     `task` and by `created_at >= dequeued_at`, so a reply sent in an earlier
     review round does not count."""
-    if role not in REPLY_REQUIRED_ROLES or not team.routes(team.current_team()).get(role):
+    if team.role_type(role) not in REPLY_REQUIRED_ROLES or not team.routes(team.current_team()).get(role):
         return []
-    sent = [
-        (header_field(p, "task"), header_field(p, "created_at") or "")
-        for p in _sent_handoffs()
-        if header_field(p, "type") == "git_handoff"
-    ]
+    lane = team.lane_of(role) is not None
+    sent = [p for p in _sent_handoffs() if header_field(p, "type") == "git_handoff"]
     missing = []
     for path in current_files:
         task = header_field(path, "task")
         if header_field(path, "type") != "git_handoff" or not task:
             continue  # notes and task-less mail expect no reply
         since = header_field(path, "dequeued_at") or ""
-        if not any(t == task and created >= since for t, created in sent):
-            if task not in missing:
-                missing.append(task)
+        plan_id = header_field(path, "plan_id")
+        answered = any(
+            header_field(p, "task") == task and (header_field(p, "created_at") or "") >= since
+            and (not lane or (header_field(p, "from") == role
+                              and header_field(p, "plan_id") == plan_id))
+            for p in sent
+        )
+        if not answered and task not in missing:
+            missing.append(task)
     return missing
+
+
+def require_lane_session(role, files):
+    if team.lane_of(role) is None:
+        return
+    binding = (os.environ.get("SWARMFORGE_PLAN_ID") or "",
+               os.environ.get("SWARMFORGE_SLICE") or "")
+    if (not all(binding)
+            or any(lane_mail_identity(path, role) != binding for path in files)):
+        fail(2, "STALE_LANE_SESSION: current mail does not belong to this lane session. Nothing was completed.")
 
 
 def require_reply(role, current_files, no_reply):
@@ -130,6 +143,7 @@ def run_task_mode(role, no_reply=False):
         )
 
     source = in_process_files[0]
+    require_lane_session(role, [source])
     target = completed_dir / source.name
     if target.exists():
         fail(
@@ -181,6 +195,7 @@ def run_batch_mode(role, no_reply=False):
             f"AMBIGUOUS_TASK_STATE: completed batch already exists: {target_dir}",
         )
 
+    require_lane_session(role, batch_files)
     require_reply(role, batch_files, no_reply)
     completed_at = now_iso()
     target_dir.mkdir(parents=True, exist_ok=False)

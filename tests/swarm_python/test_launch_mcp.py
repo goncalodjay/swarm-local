@@ -74,12 +74,30 @@ class LaunchMcpTest(unittest.TestCase):
             self.assertIn("-c mcp_servers.jira.enabled=false -c mcp_servers.local-db.enabled=false ", command)
             self.assertNotIn("mcp_servers.docs", command)
 
-    def test_only_the_duo_can_edit_the_worktrees_of_a_group(self):
-        access = f"--add-dir={shlex.quote(str(self.root / '.worktrees'))} "
-        self.assertNotIn(access, self.command("claude"))
-        self.write(self.ctx.config_file, "window specifier claude specifier\nwindow reviewer claude reviewer\n")
-        for agent in ("claude", "codex"):
-            self.assertIn(access, self.command(agent), agent)
+    def test_only_numbered_roles_get_access_to_their_own_wave(self):
+        self.assertNotIn("--add-dir=", self.command("claude"))
+        self.write(self.ctx.config_file, "lanes 2\nwindow specifier claude master\n"
+                   "window coder claude coder\nwindow reviewer codex reviewer\n")
+        commands = {}
+        for i, row in enumerate(parse_config(self._with_prompts())):
+            commands[row.role] = build_launch_command(self.ctx, i, row)
+        self.assertNotIn("--add-dir=", commands["specifier"])
+        for lane in (1, 2):
+            wave = self.root / ".worktrees" / f"wave-{lane}"
+            for kind in ("coder", "reviewer"):
+                role = f"{kind}-{lane}"
+                command = commands[role]
+                self.assertEqual(command.count("--add-dir="), 1)
+                self.assertIn(f"--add-dir={shlex.quote(str(wave))} ", command)
+                self.assertIn(f"export SWARMFORGE_LANE={lane} &&", command)
+                self.assertIn(f"export SWARMFORGE_PORT_BASE={4000 + 100 * lane} &&", command)
+                self.assertIn(f"cd {shlex.quote(str(self.root / '.worktrees' / role))} &&", command)
+
+    def _with_prompts(self):
+        self.write(self.ctx.constitution_file, "constitution")
+        for kind in ("specifier", "coder", "reviewer"):
+            self.write(self.ctx.roles_dir / f"{kind}.prompt", kind)
+        return self.ctx
 
     def test_codex_disables_names_a_dotted_path_cannot_hold(self):
         self.write(self.home / ".codex" / "config.toml",

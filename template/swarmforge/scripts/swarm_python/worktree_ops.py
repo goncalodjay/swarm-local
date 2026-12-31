@@ -17,6 +17,7 @@ written for the agent or the human that has to act on them.
 import datetime
 import os
 import subprocess
+import time
 from pathlib import Path
 
 GIT_TIMEOUT = 30
@@ -179,13 +180,14 @@ def cleanliness(path):
     return True, ""
 
 
-def backup_ref(path, role, tip):
+def backup_ref(path, role, tip, unique=False):
     """Keep the local commits a reset would orphan under refs/swarmforge/backup.
 
     Returns (ref, error). An empty ref means the backup failed."""
     stamp = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-    ref = f"refs/swarmforge/backup/{role}/{stamp}"
-    rc, _, err = git("update-ref", ref, tip, cwd=path)
+    suffix = f"-{time.time_ns()}" if unique else ""
+    ref = f"refs/swarmforge/backup/{role}/{stamp}{suffix}"
+    rc, _, err = git("update-ref", ref, tip, *([""] if unique else []), cwd=path)
     if rc != 0:
         return "", err or "git update-ref failed"
     return ref, ""
@@ -203,14 +205,19 @@ def reset_to(path, branch, base):
     return rc == 0, err
 
 
-def wave_blocker(path, branch):
-    """Why a wave worktree cannot be reused for a new feature ('' = it can, or
-    it does not exist yet)."""
+def wave_blocker(root, path, branch, base):
+    """Qué impide reutilizar la carpeta del carril en el commit base."""
     path = Path(path)
+    if path.parent.is_symlink() or path.is_symlink():
+        return "uses a symlink instead of a wave worktree"
     if not path.exists():
         return ""
-    if not (path / ".git").exists():
-        return "exists and is not a git worktree" if any(path.iterdir()) else ""
+    if not path.is_dir() or not (path / ".git").is_file():
+        return "exists and is not a linked git worktree" if not path.is_dir() or any(path.iterdir()) else ""
+    root_rc, root_common, _ = git("rev-parse", "--path-format=absolute", "--git-common-dir", cwd=root)
+    wave_rc, wave_common, _ = git("rev-parse", "--path-format=absolute", "--git-common-dir", cwd=path)
+    if root_rc or wave_rc or Path(root_common).resolve() != Path(wave_common).resolve():
+        return "does not belong to this repository"
     for state in GUARDED_STATE_PATHS:
         rc, out, err = git("rev-parse", "--git-path", state, cwd=path)
         if rc != 0:
@@ -220,7 +227,20 @@ def wave_blocker(path, branch):
     current = branch_of(path)
     if current != branch:
         return f"is on '{current or '?'}', not '{branch}'"
-    return cleanliness(path)[1]
+    clean, why = cleanliness(path)
+    if not clean:
+        return why
+    entries, why = status_entries(path)
+    if entries is None:
+        return why
+    for kind, name in entries:
+        if kind not in (IGNORED, UNTRACKED):
+            return f"has a working tree change in '{name}'"
+        name = name.strip('"')
+        rc, tracked, _ = git("ls-tree", "-r", "--name-only", base, "--", name, cwd=path)
+        if rc or tracked:
+            return f"path '{name}' cannot safely be kept on the new base"
+    return ""
 
 
 def prepare_wave(root, path, branch, base):
@@ -229,17 +249,16 @@ def prepare_wave(root, path, branch, base):
     Returns (ok, message)."""
     path, name = Path(path), Path(path).name
     exists = (path / ".git").exists()
-    if not exists:
-        git("worktree", "prune", cwd=root)
     tip = head_commit(path) if exists else resolve(f"refs/heads/{branch}", cwd=root)
     if exists and tip == base:
         return True, ""
     if tip and not is_ancestor(tip, base, cwd=root):
-        ref, err = backup_ref(root, name, tip)
+        ref, err = backup_ref(root, name, tip, unique=True)
         if not ref:
             return False, f"the worktree {path} has commits that could not be backed up ({err})"
     if exists:
-        ok, err = reset_to(path, branch, base)
+        rc, _, err = git("checkout", "-q", "--no-overwrite-ignore", "-B", branch, base, cwd=path)
+        ok = rc == 0
     else:
         rc, _, err = git("worktree", "add", "-q", "-B", branch, str(path), base, cwd=root)
         ok = rc == 0

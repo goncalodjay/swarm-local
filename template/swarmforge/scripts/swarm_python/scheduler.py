@@ -45,15 +45,18 @@ import signal
 import re
 import subprocess
 import time
+from dataclasses import replace
 from pathlib import Path
 
+from . import plan as planlib, plan_lanes, team
 from .env import env_long
 from .handoff.format import header_field
 from .handoff.inbox import batch_dirs, handoff_files
+from .handoff.project import lane_mail_identity
 from .handoff.validate import REPLY_REQUIRED_ROLES
 from .sessions import (SELF_NAMED_AGENTS, SessionPlan, backend_fingerprint, claude_session_saved,
-                       find_codex_session, find_kiro_session, find_opencode_session, new_session_id,
-                       plan_session)
+                       find_codex_session, find_kiro_session, find_opencode_session,
+                       lane_backend_fingerprint, new_session_id, plan_session)
 
 PARK_GRACE_S = env_long("SWARMFORGE_PARK_GRACE_MS", 15000) / 1000
 # The specifier talks to the human, so it is not parked the moment it goes
@@ -126,6 +129,17 @@ def unread_mail_only(worktree: Path) -> bool:
     )
 
 
+def _lane_note_waiting(row, st) -> bool:
+    backend = backend_fingerprint(row.agent, row.extra_args)
+    for path in handoff_files(_inbox(row.worktree_path) / "new"):
+        if header_field(path, "type") != "note":
+            continue
+        plan_id, task = lane_mail_identity(path, row.role)
+        if plan_id and task == st["task"] and lane_backend_fingerprint(backend, plan_id) == st["backend"]:
+            return True
+    return False
+
+
 def in_process_count(worktree: Path) -> int:
     inbox = _inbox(worktree)
     return len(handoff_files(inbox / "in_process")) + len(batch_dirs(inbox / "in_process"))
@@ -134,8 +148,10 @@ def in_process_count(worktree: Path) -> int:
 def _reply_sent(handoffs: Path, path: Path) -> bool:
     task = header_field(path, "task")
     since = header_field(path, "dequeued_at") or ""
+    plan_id = header_field(path, "plan_id")
     for sent in handoff_files(handoffs / "outbox") + handoff_files(handoffs / "sent"):
         if (header_field(sent, "type") == "git_handoff" and header_field(sent, "task") == task
+                and (not plan_id or header_field(sent, "plan_id") == plan_id)
                 and (header_field(sent, "created_at") or "") >= since):
             return True
     return False
@@ -155,15 +171,17 @@ def has_stale_candidate(worktree: Path) -> bool:
     return any(not _reply_sent(handoffs, p) for p in work)
 
 
-def next_task(worktree: Path, fallback: str) -> str:
-    """Feature name of the work the role will pick up next, in the order
-    ready_for_next hands it out. Notes carry no task: keep the current."""
+def _mail_candidates(worktree: Path):
     inbox = _inbox(worktree)
     candidates = handoff_files(inbox / "in_process")
     for batch in batch_dirs(inbox / "in_process"):
         candidates += handoff_files(batch)
-    candidates += handoff_files(inbox / "new")
-    for path in candidates:
+    return candidates + handoff_files(inbox / "new")
+
+
+def next_task(worktree: Path, fallback: str) -> str:
+    """Feature name of the work the role will pick up next, in inbox order."""
+    for path in _mail_candidates(worktree):
         task = header_field(path, "task")
         if task:
             return task
@@ -250,11 +268,58 @@ class Scheduler:
         if st is None:
             return
         st["sent_since_launch"] = True
-        if task:
+        if task and team.lane_of(sender) is None:
             st["task"] = task
 
     def is_running(self, state: dict, role: str) -> bool:
-        return state.get(role, {}).get("status") == "running"
+        st = state.get(role, {})
+        if st.get("status") != "running":
+            return False
+        if team.lane_of(role) is not None:
+            row = next(row for row in self.rows if row.role == role)
+            return not self._lane_context_changed(row, st)
+        return True
+
+    @staticmethod
+    def _lane_context(row):
+        lane = team.lane_of(row.role)
+        inbox = _inbox(row.worktree_path)
+        in_process = handoff_files(inbox / "in_process")
+        batches = batch_dirs(inbox / "in_process")
+        current = in_process + [p for batch in batches for p in handoff_files(batch)]
+        candidates = current + handoff_files(inbox / "new")
+        if batches and not (row.receive_mode == "batch" and len(batches) == 1 and not in_process):
+            return "", ""
+        try:
+            plan_dir = planlib.locate_plan_dir(row.worktree_path)
+            plan = planlib.load(plan_dir) if planlib.exists(plan_dir) else None
+        except (planlib.PlanError, OSError):
+            return "", ""
+        active = None
+        if plan is not None:
+            if plan.get("status") != "approved":
+                return "", ""
+            active = {f["id"] for f in planlib._features(plan)
+                      if f.get("lane") == lane and f.get("status") in plan_lanes.ACTIVE_STATUSES}
+        selected = ("", "")
+        for path in candidates:
+            identity = lane_mail_identity(path, row.role)
+            if not all(identity):
+                continue
+            if plan is not None and (identity[0] != plan.get("id") or identity[1] not in active):
+                continue
+            selected = identity
+            break
+        if not selected[0] or (current and any(
+                lane_mail_identity(p, row.role) != selected for p in current)):
+            return "", ""
+        return selected
+
+    def _lane_context_changed(self, row, st):
+        plan_id, task = self._lane_context(row)
+        backend = backend_fingerprint(row.agent, row.extra_args)
+        return bool(plan_id and (task != st["task"]
+                                 or lane_backend_fingerprint(backend, plan_id) != st["backend"]))
 
     def wants_fresh(self, role) -> bool:
         return self.fresh_dir is not None and (self.fresh_dir / role).is_file()
@@ -346,7 +411,8 @@ class Scheduler:
                               f"pending={pending}", "not parking or typing into this pane")
             return True
         st["idle_ticks"] = st["idle_ticks"] + 1 if idle else 0
-        if pending and self.wants_fresh(row.role):
+        if pending and (self.wants_fresh(row.role) or (
+                team.lane_of(row.role) is not None and self._lane_context_changed(row, st))):
             # Waking it would continue the old conversation: wait until it is
             # idle, then stop it and launch a new one.
             if (st["idle_ticks"] >= STALE_IDLE_TICKS and not self._booting(st, now)
@@ -465,7 +531,8 @@ class Scheduler:
         """Re-send the wake-up (with backoff) while mail sits in inbox/new and
         nothing is in progress. Returns False when the agent was stopped for
         ignoring the wake-ups for a long time (the caller relaunches it)."""
-        if not unread_mail_only(row.worktree_path):
+        lane_note = team.lane_of(row.role) is not None and _lane_note_waiting(row, st)
+        if not lane_note and not unread_mail_only(row.worktree_path):
             st["wake_pending_since"] = None
             st["wake_attempts"] = 0
             st["last_wake_at"] = None
@@ -515,7 +582,7 @@ class Scheduler:
         """A task has sat in in_process while the agent was idle for several
         ticks and no reply was sent: remind it, once per NUDGE_AFTER_S. Only for
         roles that must reply, never for the human-facing first role."""
-        eligible = (index > 0 and row.role in REPLY_REQUIRED_ROLES and idle
+        eligible = (index > 0 and team.role_type(row.role) in REPLY_REQUIRED_ROLES and idle
                     and st["idle_ticks"] >= STALE_IDLE_TICKS and not self._booting(st, now)
                     and has_stale_candidate(row.worktree_path))
         if not eligible:
@@ -534,6 +601,18 @@ class Scheduler:
         st["last_stale_nudge_at"] = now
 
     def _launch(self, index, row, st, now) -> None:
+        plan_id = ""
+        backend = backend_fingerprint(row.agent, row.extra_args)
+        if team.lane_of(row.role) is None:
+            task = next_task(row.worktree_path, st["task"])
+        else:
+            plan_id, task = self._lane_context(row)
+            if not plan_id:
+                st["status"] = "parked"
+                return
+            backend = lane_backend_fingerprint(backend, plan_id)
+            if task != st["task"] or backend != st["backend"]:
+                st["fast_exits"] = 0
         if st["fast_exits"] >= MAX_FAST_EXITS:
             if st["status"] != "failed":
                 self.log("not-relaunching", row.role, f"fast_exits={st['fast_exits']}")
@@ -541,8 +620,6 @@ class Scheduler:
             return
         if not self._pane_ready_for_launch(row, st, now):
             return
-        task = next_task(row.worktree_path, st["task"])
-        backend = backend_fingerprint(row.agent, row.extra_args)
         plan = plan_session(row.agent, row.role, task, st, backend)
         if row.agent == "claude" and plan and plan.resume and not self.claude_saved(plan.session_id):
             self.log("claude-resume-fallback", row.role, f"session={plan.session_id}",
@@ -558,6 +635,8 @@ class Scheduler:
             "launching", row.role, f"task={task or '-'}",
             "resume" if plan and plan.resume else "fresh",
         )
+        if plan_id:
+            plan = replace(plan or SessionPlan("", False), plan_id=plan_id, task=task)
         self.launcher(index, row, plan)
         if fresh:
             (self.fresh_dir / row.role).unlink(missing_ok=True)

@@ -52,6 +52,8 @@ RESUME_PROMPT = (
 class SessionPlan:
     session_id: str
     resume: bool
+    plan_id: str = ""
+    task: str = ""
 
 
 def supports_resume(agent: str) -> bool:
@@ -77,6 +79,11 @@ def backend_fingerprint(agent: str, extra_args: str | None) -> str:
     role, the old id belongs to another CLI (or, for hermes, to a frozen
     route), so the next launch must start fresh with the full prompt."""
     return " ".join([agent, *(extra_args or "").split()])
+
+
+def lane_backend_fingerprint(backend: str, plan_id: str) -> str:
+    """Scope persisted backend identity to the plan without changing the displayed task."""
+    return json.dumps([backend, plan_id], separators=(",", ":"))
 
 
 def claude_session_saved(session_id: str, config_dir: Path | None = None) -> bool:

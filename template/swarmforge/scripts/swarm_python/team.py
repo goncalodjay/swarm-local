@@ -1,17 +1,10 @@
-"""The team the swarm runs: four roles or the duo.
-
-quad: specifier -> coder -> reviewer -> architect -> specifier (the classic cycle).
-duo:  specifier (specifier + coder) -> reviewer (reviewer + architect) -> specifier.
-
-The team is not stored anywhere: it is the set of roles in swarmforge.conf
-(roles.tsv at runtime). A swarm without a coder and an architect but with a
-specifier and a reviewer is the duo; anything else keeps the four-role rules,
-so projects that add their own roles behave as before.
-"""
+"""Team detection and role routing for quad and numbered lane teams."""
+import re
 from pathlib import Path
 
 QUAD = "quad"
-DUO = "duo"
+LANES = "lanes"
+MAX_LANES = 3
 
 ROUTES = {
     QUAD: {
@@ -20,34 +13,53 @@ ROUTES = {
         "reviewer": frozenset({"coder", "architect"}),
         "architect": frozenset({"coder", "specifier"}),
     },
-    DUO: {
-        "specifier": frozenset({"reviewer"}),
-        "reviewer": frozenset({"specifier"}),
+    LANES: {
+        "specifier": frozenset(
+            f"{kind}-{lane}" for lane in range(1, MAX_LANES + 1) for kind in ("coder", "reviewer")
+        ),
+    },
+}
+for _lane in range(1, MAX_LANES + 1):
+    ROUTES[LANES][f"coder-{_lane}"] = frozenset({f"reviewer-{_lane}", "specifier"})
+    ROUTES[LANES][f"reviewer-{_lane}"] = frozenset({f"coder-{_lane}", "specifier"})
+
+# El rol que implementa y el rol que cierra una feature en el equipo clásico.
+IMPLEMENTER = {QUAD: "coder"}
+CLOSER = {QUAD: "architect"}
+WEB_ROLES = {QUAD: frozenset({"specifier", "architect"})}
+HOLDER = {
+    QUAD: {
+        "coding": "coder",
+        "review": "reviewer",
+        "arch": "architect",
+        "awaiting_merge": "architect",
     },
 }
 
-# The role that writes the feature's code, whose worktree must start on the base.
-IMPLEMENTER = {QUAD: "coder", DUO: "specifier"}
+_LANE_ROLE_RE = re.compile(r"^(coder|reviewer)-([1-9][0-9]*)$")
 
-# The role whose handoff to the specifier closes a feature (the swarm publishes it).
-CLOSER = {QUAD: "architect", DUO: "reviewer"}
 
-# The roles that decide how things are built and may read the web.
-WEB_ROLES = {QUAD: frozenset({"specifier", "architect"}), DUO: frozenset({"specifier", "reviewer"})}
+def lane_of(name) -> int | None:
+    """Lane number of a canonical coder-N/reviewer-N role, else None."""
+    if not isinstance(name, str):
+        return None
+    match = _LANE_ROLE_RE.fullmatch(name)
+    if match is None:
+        return None
+    lane = int(match.group(2))
+    return lane if 1 <= lane <= MAX_LANES else None
 
-# Which role holds a feature in each in-progress status.
-HOLDER = {
-    QUAD: {"coding": "coder", "review": "reviewer", "arch": "architect", "awaiting_merge": "architect"},
-    DUO: {"coding": "specifier", "review": "reviewer", "awaiting_merge": "reviewer"},
-}
+
+def role_type(name) -> str:
+    """Base role used for prompts and permissions; unknown names stay unchanged."""
+    lane = lane_of(name)
+    return name.split("-", 1)[0] if lane is not None else name
 
 
 def team_of(role_names) -> str:
     names = set(role_names)
-    if "coder" in names or "architect" in names:
-        return QUAD
-    if {"specifier", "reviewer"} <= names:
-        return DUO
+    if any(lane_of(name) is not None for name in names):
+        return LANES
     return QUAD
 
 
@@ -65,13 +77,34 @@ def routes(team: str) -> dict:
 
 
 def conf_roles(config_file) -> list:
-    """Roles of a swarmforge.conf (its `window` rows); [] when unreadable."""
+    """Expanded role names of a swarmforge.conf; [] when unreadable."""
     try:
         lines = Path(config_file).read_text(encoding="utf-8").splitlines()
     except OSError:
         return []
-    return [line.split()[1] for line in lines
-            if line.strip().startswith("window") and len(line.split()) > 1]
+    lane_count = None
+    windows = []
+    for raw in lines:
+        fields = raw.strip().split()
+        if not fields:
+            continue
+        if fields[0] == "lanes" and len(fields) == 2 and fields[1].isdigit():
+            lane_count = int(fields[1])
+        elif fields[0] == "window" and len(fields) > 1:
+            windows.append(fields[1])
+    if lane_count not in range(1, MAX_LANES + 1) or not {"coder", "reviewer"} <= set(windows):
+        return windows
+    roles = []
+    expanded = False
+    for role in windows:
+        if role in ("coder", "reviewer"):
+            if not expanded:
+                for lane in range(1, lane_count + 1):
+                    roles.extend((f"coder-{lane}", f"reviewer-{lane}"))
+                expanded = True
+        else:
+            roles.append(role)
+    return roles
 
 
 def team_of_conf(config_file) -> str:

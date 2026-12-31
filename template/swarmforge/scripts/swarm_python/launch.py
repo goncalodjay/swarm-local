@@ -7,6 +7,7 @@ from pathlib import Path
 
 from . import bank
 from . import mcp
+from . import plan as planlib
 from . import team
 from .config import AGENT_WINDOW, RoleRow, claude_config_dir, subagent_model
 from .env import UTF8_ENV, shell_quote
@@ -207,12 +208,11 @@ def web_access_args(row: RoleRow, team_: str = team.QUAD) -> str:
 
 
 def wave_access_args(row: RoleRow, ctx, team_: str) -> str:
-    """Let the duo's roles edit the worktrees of a feature group
-    (.worktrees/wave-N), which are outside their own. With `=`: claude's flag
-    takes several values and would swallow the prompt."""
-    if team_ != team.DUO or row.agent not in ("claude", "codex"):
+    """Grant the CLI access to this role's shared code worktree only."""
+    lane = team.lane_of(row.role) if team_ == team.LANES else None
+    if lane is None or row.agent not in ("claude", "codex"):
         return ""
-    return f"--add-dir={shell_quote(str(Path(ctx.working_dir) / '.worktrees'))} "
+    return f"--add-dir={shell_quote(str(ctx.worktrees_dir / f'wave-{lane}'))} "
 
 
 def _grok_wants_auto_approve(row: RoleRow) -> bool:
@@ -235,7 +235,7 @@ def _grok_permission_prefix(row: RoleRow) -> str:
 
 
 def _write_agent_instruction(role: str, role_worktree: Path, prompt_file: Path, agent: str = "",
-                             model: str = ""):
+                             model: str = "", plan_context: str = ""):
     # Inline the constitution, its articles, and the role prompt instead of
     # telling the agent to go read them: every role otherwise burns its first
     # turn on the same fixed set of file reads before it can do anything.
@@ -263,13 +263,17 @@ def _write_agent_instruction(role: str, role_worktree: Path, prompt_file: Path, 
         sections.append("# Project Architecture: Local Rules\n\n"
                         + local_architecture.read_text(encoding="utf-8"))
 
-    role_file = swarmforge_dir / "roles" / f"{role}.prompt"
+    kind = team.role_type(role)
+    role_file = swarmforge_dir / "roles" / f"{kind}.prompt"
     if role_file.exists():
         sections.append(role_file.read_text(encoding="utf-8"))
 
-    bank_section = bank.load_role(swarmforge_dir / "bank", role_worktree, role, agent, model)
+    bank_section = bank.load_role(swarmforge_dir / "bank", role_worktree, kind, agent, model)
     if bank_section:
         sections.append(bank_section)
+
+    if plan_context:
+        sections.append(plan_context)
 
     sections.append(
         "The constitution, its articles, and your role above were loaded for "
@@ -327,8 +331,23 @@ def build_launch_command(ctx, index: int, row: RoleRow, session: SessionPlan | N
     prompt_file = ctx.prompts_dir / f"{role}.md"
     team_ = team.team_of_conf(ctx.config_file)
 
+    lane = team.lane_of(role) if team_ == team.LANES else None
+    plan_context = ""
+    if lane and session and session.plan_id:
+        plan_dir = planlib.locate_plan_dir(ctx.working_dir)
+        approved = planlib.load(plan_dir)
+        if approved.get("status") != "approved":
+            raise planlib.PlanError("The lane plan is not approved.")
+        feature = planlib.feature_by_id(approved, session.task) or {}
+        if approved.get("id") != session.plan_id or feature.get("lane") != lane:
+            raise planlib.PlanError(f"Slice '{session.task}' of plan '{session.plan_id}' is not on lane {lane}.")
+        plan_context = planlib.slice_for(approved, session.task, plan_dir)
+        plan_context += (
+            "\nA note returned by ready_for_next under inbox/completed is already acknowledged. "
+            "Use its answer and continue the git handoff in progress; do not complete that handoff early.\n"
+        )
     _write_agent_instruction(role, role_worktree, prompt_file, agent,
-                             subagent_model(ctx.config_file, agent))
+                             subagent_model(ctx.config_file, agent), plan_context)
     swarmforge_dir = ctx.config_file.parent
     allowed_mcp = mcp.allowed_servers(swarmforge_dir)
     if agent != "kiro-cli":
@@ -371,8 +390,16 @@ def build_launch_command(ctx, index: int, row: RoleRow, session: SessionPlan | N
                        f"{shell_quote(str(role_tool_bin))}:")
         project_path = shell_quote(str(ctx.working_dir))
 
+    lane_env = ""
+    if lane:
+        lane_env = (f"export SWARMFORGE_LANE={lane} && "
+                    f"export SWARMFORGE_PORT_BASE={4000 + 100 * lane} && ")
+        if session and session.plan_id:
+            lane_env += (f"export SWARMFORGE_PLAN_ID={shell_quote(session.plan_id)} && "
+                         f"export SWARMFORGE_SLICE={shell_quote(session.task)} && ")
     base = (
         f"export SWARMFORGE_ROLE={shell_quote(role)} && "
+        f"{lane_env}"
         f"export ENGRAM_PROJECT={shell_quote(ctx.working_dir.name)} && "
         # The master checkout, where the plan lives (.swarmforge/plan/), for the
         # roles whose own worktree is elsewhere.
@@ -415,7 +442,7 @@ def build_launch_command(ctx, index: int, row: RoleRow, session: SessionPlan | N
     if agent == "claude":
         if session is None:
             session_args = ""
-        elif session.resume:
+        elif resuming:
             session_args = f"--resume {shell_quote(session.session_id)} "
         else:
             session_args = f"--session-id {shell_quote(session.session_id)} "

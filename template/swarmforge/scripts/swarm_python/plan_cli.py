@@ -9,6 +9,7 @@ import re
 import sys
 
 from . import plan as planlib
+from . import plan_lanes
 from . import plan_flow
 from .handoff.timefmt import now_iso
 
@@ -20,15 +21,13 @@ Uso: swarm-kura plan <comando>
   status                        muestra el estado de cada feature, en orden
   renumber                      ordena las features por dependencias y numera sus
                                 archivos (features/01-<id>.md, 02-...) en orden de lectura
-  approve [--skip-gh-check]     aprueba el plan (solo lo puede hacer una persona); si origin
-                                es de GitHub, antes comprueba que gh pueda abrir los PRs
-  start <id>                    equipo de 2 agentes: inicia la siguiente feature sobre la base
-                                (lo corre el specifier antes de implementarla); inicia
-                                todas las pendientes de su grupo
+  approve [--skip-gh-check]     aprueba el plan (solo lo puede hacer una persona); en el equipo
+                                de 4 comprueba gh si origin es GitHub; carriles no hace I/O remota
   publish <id>                  (re)publica una feature terminada: sube el commit y abre el PR
   sync                          detecta PRs mergeados, sincroniza y despacha la siguiente feature
-  rebase <id>                   devuelve una feature a 'pending' y pone el worktree del coder
-                                sobre la base (recuperacion de una feature trabada)
+  rebase <id>                   devuelve una feature trabada a 'pending'. En el equipo de 4
+                                pone el worktree del coder sobre la base;
+                                en carriles, el daemon prepara la carpeta al reasignar el slice
   set-status <id> <estado> [--force]
                                 cambia el estado de una feature (manual);
                                 --force permite saltos que el ciclo no permite
@@ -88,6 +87,8 @@ def cmd_show(plan_dir):
              f"{f.get('id', '?')} - {f.get('title', '')}")
         _out(f"  Resumen: {f.get('summary', '')}")
         _out(f"  Depende de: {', '.join(f.get('depends_on', [])) or '-'}")
+        if f.get("lane") is not None:
+            _out(f"  Carril: {f['lane']}")
         _out(f"  Lineas estimadas: {f.get('est_lines', '?')}")
         for a in f.get("acceptance", []):
             _out(f"  - {a}")
@@ -101,8 +102,18 @@ def cmd_status(plan_dir):
     _out(f"Plan: {plan.get('title', '')} - estado: {plan.get('status', '?')}")
     if plan.get("base_branch"):
         _out(f"Rama base: {plan['base_branch']}")
+    if plan.get("target_branch"):
+        _out(f"Rama destino: {plan['target_branch']}")
+    if plan.get("depends_on_plan"):
+        _out(f"Depende del plan: {plan['depends_on_plan']}")
     _out(_decisions_line(plan, plan_dir))
     features = planlib._features(plan)
+    if planlib.is_lanes_plan(plan_dir, plan):
+        for i, f in enumerate(features, 1):
+            _status_feature(f, i, len(features))
+        ready = plan_lanes.ready_features(plan)
+        _out("Proximos slices listos: " + (", ".join(f["id"] for f in ready) or "ninguno"))
+        return 0
     if not planlib.has_groups(plan):
         for i, f in enumerate(features, 1):
             _status_feature(f, i, len(features))
@@ -126,6 +137,8 @@ def cmd_status(plan_dir):
 
 def _status_feature(f, position, total):
     _out(f"  {planlib.feature_prefix(position, total)}. {f.get('status', '?'):<15} {f.get('id', '?')}")
+    if f.get("lane") is not None:
+        _out(f"      carril: {f['lane']}")
     if f.get("base_commit"):
         _out(f"      commit base: {f['base_commit'][:10]}")
     if f.get("final_commit"):
@@ -216,7 +229,7 @@ def cmd_approve(plan_dir, env, skip_gh_check=False, flow=None):
         for e in errors:
             _err(f"  - {e}")
         return 2
-    if not skip_gh_check:
+    if not skip_gh_check and not planlib.is_lanes_plan(plan_dir, plan):
         problem, warning = _gh_problem(plan_dir, flow)
         if warning:
             _out(f"Advertencia: {warning}")
@@ -229,7 +242,10 @@ def cmd_approve(plan_dir, env, skip_gh_check=False, flow=None):
     except planlib.PlanError as e:
         _err(f"No se pudo aprobar el plan: {e}")
         return 1
-    _out("Plan aprobado. El especificador ya puede entregar la primera feature al coder.")
+    if planlib.is_lanes_plan(plan_dir, plan):
+        _out("Plan aprobado. El daemon creara la rama general y despachara los slices listos.")
+    else:
+        _out("Plan aprobado. El especificador ya puede entregar la primera feature al coder.")
     return 0
 
 
@@ -272,20 +288,6 @@ def _flow(plan_dir, flow=None):
     if flow is not None:
         return flow
     return plan_flow.PlanFlow(planlib._project_root(plan_dir))
-
-
-def cmd_start(plan_dir, feature_id, flow=None):
-    """Duo: start a feature. Allowed from inside the specifier agent."""
-    if not planlib.exists(plan_dir):
-        _err(f"No hay plan en {planlib.plan_path(plan_dir)}.")
-        return 1
-    flow = _flow(plan_dir, flow)
-    ok, message = flow.start_feature(feature_id)
-    if not ok:
-        _err(f"Feature '{feature_id}' not started: {message}")
-        return 1
-    _out(message)
-    return 0
 
 
 def cmd_publish(plan_dir, feature_id, env, flow=None):
@@ -350,8 +352,6 @@ def main(argv, plan_dir=None, env=None, flow=None):
         return cmd_renumber(plan_dir)
     if cmd == "approve" and rest in ([], ["--skip-gh-check"]):
         return cmd_approve(plan_dir, env, bool(rest), flow)
-    if cmd == "start" and len(rest) == 1:
-        return cmd_start(plan_dir, rest[0], flow)
     if cmd == "publish" and len(rest) == 1:
         return cmd_publish(plan_dir, rest[0], env, flow)
     if cmd == "sync" and not rest:

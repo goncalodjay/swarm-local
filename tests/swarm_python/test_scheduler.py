@@ -130,6 +130,64 @@ class SchedulerTest(unittest.TestCase):
         self.assertEqual(self.state["coder"]["task"], "login")
         self.assertEqual(self.state["coder"]["session_id"], plan.session_id)
 
+    def test_numbered_role_resumes_rework_but_does_not_wake_for_another_plan(self):
+        row = self.row("coder")
+        row.role = "coder-1"
+        self.state["coder-1"] = self.state.pop("coder")
+        self.state["specifier"]["status"] = "parked"
+        st = self.state[row.role]
+        box = row.worktree_path / ".swarmforge" / "handoffs" / "inbox" / "new"
+        box.mkdir(parents=True)
+        mail = box / "slice.handoff"
+
+        def queue(plan_id):
+            mail.write_text(f"type: git_handoff\nplan_id: {plan_id}\ntask: login\n\nwork_in wave-1 abc\n")
+
+        queue("first")
+        self.s.tick(self.state)
+        first = self.launches[-1][1]
+        self.assertFalse(first.resume)
+        self.assertEqual(st["task"], "login")
+        self.assertTrue(self.s.is_running(self.state, row.role))
+
+        self.herdr.agent_up[row.pane_id] = False
+        self.clock.now += 100
+        self.s.tick(self.state)
+        self.assertTrue(self.launches[-1][1].resume)
+        self.assertEqual(self.launches[-1][1].session_id, first.session_id)
+
+        queue("second")
+        self.assertFalse(self.s.is_running(self.state, row.role))
+        self.idle(row.role)
+        self.clock.now += 100
+        for _ in range(sched.STALE_IDLE_TICKS):
+            self.s.tick(self.state)
+        self.assertEqual(self.herdr.stopped, [row.pane_id])
+        second = self.launches[-1][1]
+        self.assertFalse(second.resume)
+        self.assertNotEqual(second.session_id, first.session_id)
+        self.assertEqual(self.herdr.woken, [])
+
+    def test_lane_note_waiting_behind_in_process_work_gets_a_wake_up(self):
+        row = self.row("coder")
+        row.role = "coder-1"
+        self.state[row.role] = self.state.pop("coder")
+        self.state["specifier"]["status"] = "parked"
+        work = "type: git_handoff\nplan_id: checkout\ntask: login\n\nwork_in wave-1 abc\n"
+        self.write_raw(row.worktree_path, "in_process", "a.handoff", work)
+        self.s.tick(self.state)
+        self.idle(row.role)
+        self.clock.now += 100
+        self.write_raw(row.worktree_path, "new", "b.handoff",
+                       "type: note\nplan_id: checkout\nlane-1-task: login\n\nClarification\n")
+        self.s.tick(self.state)
+        self.assertEqual(self.herdr.woken, [])
+        self.clock.now += sched.WAKE_BACKOFF_S[0] + 1
+        self.s.tick(self.state)
+        self.assertEqual(self.herdr.woken, [row.pane_id])
+        self.assertEqual(len(self.launches), 1)
+        self.assertEqual(self.herdr.stopped, [])
+
     def test_same_feature_resumes_and_new_feature_starts_fresh(self):
         coder = self.state["coder"]
         coder.update(task="login", session_id="sess-1")

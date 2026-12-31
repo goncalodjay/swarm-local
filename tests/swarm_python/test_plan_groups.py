@@ -1,8 +1,4 @@
-"""Feature groups of the duo: parallel wave worktrees, held handoffs delivered
-as one batch, per-feature verdicts and PRs, and the next group started once.
-
-Real git, the real handoff and inbox scripts, a fake `gh`; no network.
-"""
+"""Lane delivery through isolated worktrees, a bare origin and stub gh."""
 
 import contextlib
 import io
@@ -11,7 +7,6 @@ import os
 import subprocess
 import sys
 import tempfile
-import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -20,22 +15,18 @@ TESTS = Path(__file__).resolve().parent
 sys.path.insert(0, str(TESTS))
 
 from test_plan import decisions_md, feature_md  # noqa: E402
-from test_plan_flow import SCRIPTS, git  # noqa: E402
+from test_plan_flow import git  # noqa: E402
 
 from swarm_python import plan as planlib  # noqa: E402
-from swarm_python import plan_cli  # noqa: E402
-from swarm_python.entrypoints import handoffd  # noqa: E402
+from swarm_python import plan_cli, plan_lanes  # noqa: E402
+from swarm_python.entrypoints import done_with_current, handoffd, ready_for_next, swarm_handoff  # noqa: E402
+from swarm_python.handoff.format import body, header_field  # noqa: E402
 from swarm_python.plan_flow import PlanFlow, Result  # noqa: E402
 
-ENTRYPOINTS = SCRIPTS / "swarm_python" / "entrypoints"
-
-
-def feature(fid, group="", depends_on=(), paths=None):
+def feature(fid, depends_on=(), paths=None):
     f = {"id": fid, "title": fid.upper(), "summary": f"Summary of {fid}", "depends_on": list(depends_on),
          "allowed_paths": paths or [f"src/{fid}/**"], "acceptance": [f"{fid} works"], "est_lines": 100,
          "status": "pending"}
-    if group:
-        f["group"] = group
     return f
 
 
@@ -50,6 +41,8 @@ class Gh:
         if args[:2] == ["pr", "create"]:
             head = args[5]
             oid = git(self.root, "ls-remote", "origin", f"refs/heads/{head}").split()[0]
+            if head in self.prs:
+                return Result(1, "", "PR already exists")
             self.prs[head] = {"state": "OPEN", "baseRefName": args[3], "headRefName": head,
                               "headRefOid": oid, "mergeCommit": None, "url": f"https://x.test/pr/{head}"}
             return Result(0, self.prs[head]["url"], "")
@@ -59,15 +52,14 @@ class Gh:
         return Result(0, "[]", "")
 
 
-class GroupCase(unittest.TestCase):
-    FEATURES = [feature("a", "g"), feature("b", "g"), feature("c", "g"), feature("d", depends_on=["a"])]
+class LaneCase(unittest.TestCase):
+    FEATURES = [feature("a")] + [feature(fid, ["a"]) for fid in "bcde"]
 
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         tmp = Path(tmp.name).resolve()
         for patch in (mock.patch.dict(os.environ, {"SWARMFORGE_APPROVALS_DIR": str(tmp / "approvals")}),
-                      mock.patch.object(handoffd, "GROUP_SETTLE_S", 0),
                       mock.patch.object(handoffd, "pane_run",
                                         lambda session, pane, message: self.wakes.append(pane))):
             patch.start()
@@ -90,7 +82,7 @@ class GroupCase(unittest.TestCase):
 
         state = self.root / ".swarmforge"
         self.roles, rows = {}, []
-        for role in ("specifier", "reviewer"):
+        for role in ["specifier", *(f"{kind}-{n}" for n in range(1, 4) for kind in ("coder", "reviewer"))]:
             path = self.root / ".worktrees" / role
             git(self.root, "worktree", "add", "-q", "-B", f"swarmforge-{role}", str(path), "HEAD")
             self.roles[role] = {"worktree-name": role, "worktree-path": str(path)}
@@ -105,15 +97,15 @@ class GroupCase(unittest.TestCase):
         self.gh = Gh(self.root)
         self.flow = PlanFlow(self.root, gh=self.gh, poll_interval=0)
 
-    def write_plan(self, features):
+    def write_plan(self, features, pid="mod", **extra):
         (self.plan_dir / "features").mkdir(parents=True, exist_ok=True)
         (self.plan_dir / "general.md").write_text("overview\n", encoding="utf-8")
         (self.plan_dir / "decisions.md").write_text(decisions_md(), encoding="utf-8")
         for i, f in enumerate(features, 1):
             name = planlib.expected_feature_name(i, len(features), f["id"])
             (self.plan_dir / "features" / name).write_text(feature_md(f["id"]), encoding="utf-8")
-        planlib.save(self.plan_dir, {"id": "mod", "title": "Module", "status": "draft",
-                                     "general_file": "general.md", "features": features})
+        planlib.save(self.plan_dir, {"id": pid, "title": "Module", "status": "draft",
+                                     "general_file": "general.md", "features": features, **extra})
 
     def feat(self, fid):
         return planlib.feature_by_id(planlib.load(self.plan_dir), fid)
@@ -127,23 +119,38 @@ class GroupCase(unittest.TestCase):
             code = plan_cli.main(list(argv), plan_dir=self.plan_dir, env={}, flow=self.flow)
         return code, out.getvalue()
 
-    def script(self, name, role, *args, cwd=None):
-        env = {**os.environ, "SWARMFORGE_ROLE": role}
-        return subprocess.run(
-            [sys.executable, str(ENTRYPOINTS / f"{name}.py"), *args],
-            cwd=str(cwd or self.roles[role]["worktree-path"]), env=env, capture_output=True, text=True)
+    def reply(self, fid, verdict=None):
+        lane = self.feat(fid)["lane"]
+        coder, reviewer = f"coder-{lane}", f"reviewer-{lane}"
+        sender = reviewer if verdict else coder
+        recipient = {"pass": "specifier", "fail": coder}.get(verdict, reviewer)
+        for mail in self.inbox(sender):
+            mail.unlink()
+        plan_lanes.apply_transition(self.plan_dir, sender, [recipient], fid, verdict)
+        commit = git(self.wave(fid), "rev-parse", "--short=10", "HEAD")
+        headers = [("role", sender), ("task", fid), ("plan_id", planlib.load(self.plan_dir)["id"]),
+                   ("commit", commit)]
+        if verdict:
+            headers.append(("verdict", verdict))
+        self.flow._write_outbox(self.roles, sender, sender, recipient, "git_handoff", headers,
+                                f"work_in {self.wave(fid)} {commit}\n\nImplemented {fid}.")
+        self.poll()
 
-    def send(self, role, to, task, verdict="", extra="", cwd=None):
-        work = cwd or self.wave(task)
-        commit = git(work, "rev-parse", "--short=10", "HEAD")
-        draft = work / ".swarmforge" / "draft"
-        draft.parent.mkdir(exist_ok=True)
-        lines = ["type: git_handoff", f"to: {to}", "priority: 50", f"task: {task}", f"commit: {commit}"]
-        lines += [f"verdict: {verdict}"] if verdict else []
-        draft.write_text("\n".join(lines) + extra + f"\n\n## Cambios\n- {task}\n\n## Pendientes\n"
-                         f"- revisar {task}\n- Ninguno.\n", encoding="utf-8")
-        r = self.script("swarm_handoff", role, str(draft), cwd=work)
-        self.assertEqual(r.returncode, 0, r.stderr)
+    def merge(self, head, squash=False):
+        pr = self.gh.prs[head]
+        base = pr["baseRefName"]
+        path = self.root / ".worktrees" / ("merge-" + base.replace("/", "-"))
+        if not path.exists():
+            git(self.root, "worktree", "add", "-q", "--detach", str(path), f"origin/{base}")
+        if squash:
+            git(path, "merge", "--squash", pr["headRefOid"])
+            git(path, "commit", "-qm", f"squash {head}")
+        else:
+            git(path, "merge", "-q", "--no-ff", "-m", f"merge {head}", pr["headRefOid"])
+        git(path, "push", "-q", "origin", f"HEAD:refs/heads/{base}")
+        pr.update(state="MERGED", mergeCommit={"oid": git(path, "rev-parse", "HEAD")})
+        self.poll()
+        return pr["mergeCommit"]["oid"]
 
     def commit(self, fid):
         work = self.wave(fid)
@@ -162,191 +169,201 @@ class GroupCase(unittest.TestCase):
         return sorted(d.glob("*.handoff"))
 
 
-class FullGroupTests(GroupCase):
-    def test_a_group_of_three_from_start_to_the_next_group(self):
-        code, out = self.cli("start", "a")
-        self.assertEqual(code, 0, out)
-        self.assertEqual([(self.feat(f)["status"], self.feat(f)["base_commit"], self.feat(f)["worktree"])
-                          for f in "abc"],
-                         [("coding", self.base, f"wave-{n}") for n in (1, 2, 3)])
-        self.assertEqual(self.feat("d")["status"], "pending")
-        for fid in "abc":
-            self.commit(fid)
-
-        # Held while a sibling is being coded; a note still goes through.
-        self.send("specifier", "reviewer", "a")
-        note = self.wave("a") / ".swarmforge" / "note"
-        note.write_text("type: note\nto: reviewer\npriority: 50\nmessage: hi\n", encoding="utf-8")
-        self.assertEqual(self.script("swarm_handoff", "specifier", str(note), cwd=self.wave("a")).returncode, 0)
-        self.send("specifier", "reviewer", "b")
+    def finish(self, fid):
         self.poll()
-        self.assertEqual([p.read_text().count("type: note") for p in self.inbox("reviewer")], [1])
-        self.inbox("reviewer")[0].unlink()
-        self.wakes.clear()
-        self.send("specifier", "reviewer", "c")
+        self.commit(fid)
+        self.reply(fid)
+        self.reply(fid, "pass")
+
+
+class LaneDeliveryTests(LaneCase):
+    def lane_cli(self, entry, cwd, role, plan_id, fid, *args):
+        result = subprocess.run(
+            [sys.executable, "-B", entry.__file__, *args], cwd=cwd,
+            env={**os.environ, "SWARMFORGE_ROLE": role, "SWARMFORGE_PLAN_ID": plan_id,
+                 "SWARMFORGE_SLICE": fid, "SWARMFORGE_PLAN_DIR": str(self.plan_dir),
+                 "PYTHONDONTWRITEBYTECODE": "1", "PYTHONUNBUFFERED": "1"},
+            capture_output=True, text=True, timeout=15,
+        )
+        return result.returncode, result.stdout, result.stderr
+
+    def finish_through_cli(self, fid):
         self.poll()
-        self.assertEqual(len(self.inbox("reviewer")), 3)
-        self.assertEqual(self.wakes, ["pane-reviewer"])
+        self.commit(fid)
+        lane = self.feat(fid)["lane"]
+        pid = planlib.load(self.plan_dir)["id"]
+        wave = self.wave(fid)
+        commit = git(wave, "rev-parse", "--short=10", "HEAD")
+        for sender, recipient, verdict in ((f"coder-{lane}", f"reviewer-{lane}", ""),
+                                           (f"reviewer-{lane}", "specifier", "verdict: pass\n")):
+            [mail] = self.inbox(sender)
+            role_worktree = Path(self.roles[sender]["worktree-path"])
+            ready_cwd = wave if verdict else role_worktree
+            self.assertEqual(header_field(mail, "plan_id"), pid)
+            self.assertEqual(header_field(mail, "task"), fid)
+            self.assertIn(f"work_in {wave} ", body(mail))
+            self.assertEqual(self.lane_cli(ready_for_next, ready_cwd, sender, "stale", fid),
+                             (0, "NO_TASK\n", ""))
+            self.assertEqual(self.inbox(sender), [mail])
+            self.assertFalse(self.inbox(sender, "in_process"))
+            inbox = mail.parent.parent
+            active = inbox / "in_process" / mail.name
+            expected = (f"TASK: {active}\nFROM: {header_field(mail, 'from')}\nTYPE: git_handoff\n"
+                        f"PRIORITY: 50\nTASK_NAME: {fid}\nPAYLOAD:\n{body(mail)}")
+            self.assertEqual(self.lane_cli(ready_for_next, ready_cwd, sender, pid, fid), (0, expected, ""))
+            self.assertFalse(self.inbox(sender))
+            self.assertEqual(self.inbox(sender, "in_process"), [active])
+            draft = self.state / "draft.md"
+            draft.write_text(f"type: git_handoff\nto: {recipient}\npriority: 50\ntask: {fid}\n"
+                             f"commit: {commit}\n{verdict}\n## Changes\n- Implemented {fid}.\n")
+            code, stdout, stderr = self.lane_cli(swarm_handoff, wave, sender, pid, fid, str(draft))
+            self.assertEqual(code, 0, stderr)
+            self.assertTrue(stdout.startswith("HANDOFF QUEUED: "), stdout)
+            self.assertFalse(draft.exists())
+            completed = inbox / "completed" / mail.name
+            self.assertEqual(self.lane_cli(done_with_current, wave, sender, pid, fid),
+                             (0, f"COMPLETED: {completed}\nNO_TASK\n", ""))
+            self.assertFalse(self.inbox(sender, "in_process"))
+            self.assertTrue(completed.exists())
+            self.poll()
 
-        got = self.script("ready_for_next", "reviewer").stdout
-        self.assertIn("BATCH:", got)
-        self.assertIn("COUNT: 3", got)
-        self.assertIn(f"work_in {self.wave('a')} ", got)
-        self.assertNotIn("merge_and_process", got)
-        self.assertEqual(self.script("ready_for_next", "reviewer").stdout, got)  # restart mid-batch
-
-        self.send("reviewer", "specifier", "b", "pass")
-        self.send("reviewer", "specifier", "c", "pass")
-        early = self.script("done_with_current", "reviewer")
-        self.assertIn("'a'", early.stderr)
-        self.send("reviewer", "specifier", "a", "fail", "\ndefects: spec=2,security=1")
-        done = self.script("done_with_current", "reviewer")
-        self.assertIn("COMPLETED_BATCH", done.stdout, done.stderr)
-        self.assertEqual(self.feat("a")["defects"], {"spec": 2, "security": 1})
-        self.assertEqual([self.feat(f)["status"] for f in "abc"], ["coding", "awaiting_merge", "awaiting_merge"])
+    def test_five_slices_dispatch_and_publish_through_daemon(self):
+        self.write_plan([{**self.FEATURES[0], "est_lines": 650}, *self.FEATURES[1:]])
+        planlib.approve(self.plan_dir, "now")
         self.poll()
-        self.assertEqual([bool(self.feat(f).get("pr_url")) for f in "abc"], [False, True, True])
-
-        # Only the failed feature comes back.
-        self.commit("a")
-        self.send("specifier", "reviewer", "a")
+        self.assertEqual([self.feat(f)["status"] for f in "abcde"], ["coding"] + ["pending"] * 4)
         self.poll()
-        got = self.script("ready_for_next", "reviewer").stdout
-        self.assertIn("TASK_NAME: a", got)
-        self.send("reviewer", "specifier", "a", "pass")
-        self.assertEqual(self.script("done_with_current", "reviewer").returncode, 0)
+        [assignment] = self.inbox("coder-1")
+        text = assignment.read_text()
+        self.assertIn("from: swarmforge\n", text)
+        self.assertIn("task: a\n", text)
+        self.assertIn(f"work_in {self.wave('a')} {self.base}", text)
+        self.assertFalse(self.inbox("reviewer-1"))
+        self.assertEqual(git(self.wave("a"), "branch", "--show-current"), "swarmforge-wave-1")
+        self.assertEqual(git(self.root, "rev-parse", "origin/feature/mod"), self.base)
+        self.finish_through_cli("a")
+        self.assertEqual(self.feat("b")["status"], "pending")
+        merged = self.merge("swarm/mod/a")
+        self.assertEqual([self.feat(f)["lane"] for f in "bcd"], [1, 2, 3])
+        for fid in "bcd":
+            self.assertEqual(git(self.wave(fid), "rev-parse", "HEAD"), merged)
+        self.assertEqual(self.feat("e")["status"], "pending")
+        self.finish_through_cli("b")
+        self.assertEqual(self.feat("e")["lane"], 1)
+        self.assertEqual(git(self.wave("e"), "rev-parse", "HEAD"), merged)
+        self.finish_through_cli("e")
+        self.finish_through_cli("d")
+        self.finish_through_cli("c")
+        self.assertEqual([self.feat(f)["status"] for f in "bcde"], ["awaiting_merge"] * 4)
+        for fid in "edcb":
+            self.assertNotIn("feature/mod", self.gh.prs)
+            self.merge("swarm/mod/" + fid)
+        general = self.gh.prs["feature/mod"]
+        self.assertEqual(general["baseRefName"], "master")
+        self.assertEqual(git(self.root, "rev-parse", "HEAD"), self.base)
+        archive = self.state / "plan-archive" / "mod"
+        self.assertEqual(planlib.load(archive)["status"], "done")
+        self.assertFalse(planlib.exists(self.plan_dir))
+
+    def test_dirty_wave_is_not_changed(self):
+        self.write_plan([feature("a")])
+        planlib.approve(self.plan_dir, "now")
+        for lane in range(1, 4):
+            wave = self.root / ".worktrees" / f"wave-{lane}"
+            git(self.root, "worktree", "add", "-qb", f"swarmforge-wave-{lane}", str(wave), self.base)
+            (wave / "mine.txt").write_text("keep\n")
         self.poll()
+        self.assertEqual(self.feat("a")["status"], "pending")
+        self.assertFalse(any(self.inbox(f"coder-{lane}") for lane in range(1, 4)))
+        self.assertEqual((wave / "mine.txt").read_text(), "keep\n")
+        self.assertIn("untracked file 'mine.txt'", (self.state / "logs" / "plan-flow.log").read_text())
 
-        backlog = (self.state / "backlog.md").read_text()
-        self.assertEqual(backlog.count("- revisar a\n"), 1)
-        self.assertNotIn("Ninguno", backlog)
-
-        # Merged out of order: nothing advances until the last PR is in.
-        for path in self.inbox("specifier"):
-            path.unlink()
-        for fid in "cab":
-            self.assertEqual(self.feat("d")["status"], "pending")
-            head = f"swarm/mod/{fid}"
-            git(self.root, "merge", "-q", "--no-ff", "-m", f"merge {fid}", self.gh.prs[head]["headRefOid"])
-            git(self.root, "push", "-q", "origin", "master")
-            self.gh.prs[head]["state"] = "MERGED"
-            self.flow.poll_merges(self.roles, force=True)
-            if fid == "c":
-                self.assertIn("(1 de 3 mergeadas)", self.cli("status")[1])
-        self.flow.poll_merges(self.roles, force=True)
-        self.assertEqual(self.feat("d")["status"], "coding")
-        self.assertNotIn("worktree", self.feat("d"))
-        self.assertTrue(all(self.feat(f)["synced_at"] for f in "abc"))
-        self.assertTrue((self.state / "fresh" / "specifier").is_file())
-        self.poll()
-        started = [p for p in self.inbox("specifier") if "started" in p.read_text()]
-        self.assertEqual(len(started), 1)
-
-
-class WaveTests(GroupCase):
-    def test_a_dirty_wave_refuses_the_start_and_leaves_nothing_started(self):
-        wave = self.root / ".worktrees" / "wave-2"
-        git(self.root, "worktree", "add", "-q", "-B", "swarmforge-wave-2", str(wave), "HEAD")
-        (wave / "mine.txt").write_text("work\n", encoding="utf-8")
-        code, out = self.cli("start", "a")
-        self.assertEqual(code, 1)
-        self.assertIn(str(wave), out)
-        self.assertEqual([self.feat(f)["status"] for f in "abc"], ["pending"] * 3)
-        self.assertFalse((self.root / ".worktrees" / "wave-1").exists())
-
-    def test_a_reused_wave_is_reset_with_its_commits_backed_up(self):
+    def test_wave_reuse_preserves_orphaned_commit(self):
         wave = self.root / ".worktrees" / "wave-1"
-        git(self.root, "worktree", "add", "-q", "-B", "swarmforge-wave-1", str(wave), "HEAD")
+        git(self.root, "worktree", "add", "-qb", "swarmforge-wave-1", str(wave), self.base)
         git(wave, "commit", "-q", "--allow-empty", "-m", "left over")
         left = git(wave, "rev-parse", "HEAD")
-        code, out = self.cli("start", "a")
-        self.assertEqual(code, 0, out)
+        self.poll()
+        self.assertEqual(self.feat("a")["lane"], 1)
         self.assertEqual(git(wave, "rev-parse", "HEAD"), self.base)
         self.assertEqual(git(self.root, "for-each-ref", "--format=%(objectname)", "refs/swarmforge/backup"), left)
 
-    def test_a_reopened_sibling_releases_the_others_and_restarts_in_a_free_wave(self):
-        self.cli("start", "a")
+    def test_approval_content_and_target_pin_gate_dispatch(self):
+        general = self.plan_dir / "general.md"
+        general.write_text("changed after approval\n")
+        self.poll()
+        self.assertEqual(self.feat("a")["status"], "pending")
+        self.assertEqual(self.feat("a")["review_rounds"], 0)
+        self.assertFalse(git(self.root, "ls-remote", "origin", "refs/heads/feature/*"))
+        general.write_text("overview\n")
+        plan = planlib.load(self.plan_dir)
+        plan["target_branch"] = "other"
+        planlib.save(self.plan_dir, plan)
+        self.poll()
+        self.assertEqual(self.feat("a")["status"], "pending")
+        self.assertFalse(self.inbox("coder-1"))
+        self.assertFalse(git(self.root, "ls-remote", "origin", "refs/heads/feature/*"))
+
+    def test_rework_stays_on_the_same_wave(self):
+        self.poll()
+        self.poll()
         self.commit("a")
-        self.commit("b")
-        self.send("specifier", "reviewer", "a")
-        self.send("specifier", "reviewer", "b")
+        tip = git(self.wave("a"), "rev-parse", "HEAD")
+        self.reply("a")
+        self.assertEqual(len(self.inbox("reviewer-1")), 1)
+        self.reply("a", "fail")
+        self.assertEqual(self.feat("a")["review_rounds"], 1)
+        self.assertEqual(self.feat("a")["lane"], 1)
+        self.assertEqual(git(self.wave("a"), "rev-parse", "HEAD"), tip)
+        [rework] = self.inbox("coder-1")
+        self.assertIn("verdict: fail", rework.read_text())
+        self.assertFalse(self.gh.prs)
+
+    def test_open_pr_holds_paths_but_failed_publish_holds_lane(self):
+        self.write_plan([feature("a"), feature("b", paths=["src/a/**"]), feature("c")])
+        planlib.approve(self.plan_dir, "now")
         self.poll()
-        self.assertEqual(self.inbox("reviewer"), [])
-        planlib.set_feature_status(self.plan_dir, "c", "pending")
+        self.assertEqual([self.feat(f)["status"] for f in "abc"], ["coding", "pending", "coding"])
+        gh = self.flow.gh
+        self.flow.gh = lambda args, **kw: Result(1, "", "offline")
+        self.finish("a")
+        self.assertFalse(self.feat("a").get("pr_url"))
+        self.assertEqual(self.feat("b")["status"], "pending")
+        self.flow.gh = gh
         self.poll()
-        self.assertEqual(len(self.inbox("reviewer")), 2)
-        code, out = self.cli("start", "c")
-        self.assertEqual(code, 0, out)
-        self.assertEqual(self.feat("c")["worktree"], "wave-3")
+        self.assertIn("pr_url", self.feat("a"))
+        self.assertEqual(self.feat("b")["status"], "pending")
+        self.merge("swarm/mod/a")
+        self.assertEqual(self.feat("b")["status"], "coding")
 
+    def test_dependent_general_pr_waits_for_prior_merge_commit(self):
+        self.write_plan([feature("a")])
+        planlib.approve(self.plan_dir, "now")
+        self.poll()
+        self.finish("a")
+        first_tip = self.merge("swarm/mod/a")
+        self.write_plan([feature("b")], pid="next", depends_on_plan="mod")
+        planlib.approve(self.plan_dir, "now")
+        self.poll()
+        self.assertEqual(self.feat("b")["base_commit"], first_tip)
+        self.finish("b")
+        self.merge("swarm/next/b")
+        self.assertNotIn("feature/next", self.gh.prs)
+        self.merge("feature/mod")
+        self.assertEqual(self.gh.prs["feature/next"]["baseRefName"], "master")
+        self.assertFalse(planlib.exists(self.plan_dir))
 
-class HoldTests(GroupCase):
-    def test_a_plan_rewritten_constantly_does_not_keep_the_group_held(self):
-        self.cli("start", "a")
-        for fid in "abc":
-            self.commit(fid)
-            self.send("specifier", "reviewer", fid)
-        path = planlib.plan_path(self.plan_dir)
-        with mock.patch.object(handoffd, "GROUP_SETTLE_S", 0.2):
-            for _ in range(2):
-                path.write_text(path.read_text(encoding="utf-8"), encoding="utf-8")
-                self.poll()
-                time.sleep(0.3)
-        self.assertEqual(len(self.inbox("reviewer")), 3)
-
-
-class GroupValidationTests(GroupCase):
-    def errors(self, features):
-        self.write_plan(features)
-        return "\n".join(planlib.validate(planlib.load(self.plan_dir), self.plan_dir)[0])
-
-    def test_members_must_be_adjacent_independent_and_disjoint(self):
-        self.assertIn("next to each other", self.errors(
-            [feature("a", "g"), feature("x"), feature("b", "g")]))
-        self.assertIn("at most 3", self.errors([feature(f, "g") for f in "abcd"]))
-        self.assertIn("b depends on a", self.errors(
-            [feature("a", "g"), feature("x", "g", ["a"]), feature("b", "g", ["x"])]))
-        for left, right in (("src/api", "src/api/x.py"), ("src/**/*.py", "src/a/b.py"),
-                            ("tests/**", "tests/api/*.py"), ("ARCHITECTURE.md", "ARCHITECTURE.md"),
-                            ("src/api", "**/*.py"), ("src/api/", "src/*/handlers.py")):
-            found = self.errors([feature("a", "g", paths=[left]), feature("b", "g", paths=[right])])
-            self.assertIn(f"'{left}' and '{right}'", found)
-        self.assertEqual(self.errors([feature("a", "g", paths=["src/a/**", "tests/a.py"]),
-                                      feature("b", "g", paths=["src/ab/**", "tests/b.py"])]), "")
-
-    def test_the_four_role_team_cannot_approve_a_parallel_group(self):
-        (self.root / "swarmforge").mkdir()
-        (self.root / "swarmforge" / "swarmforge.conf").write_text(
-            "window specifier claude master\nwindow coder claude coder\n", encoding="utf-8")
-        self.assertIn("only the two-agent team", self.errors(self.FEATURES))
-
-
-class ApproveGhCheckTests(GroupCase):
-    def test_a_github_origin_needs_push_permission(self):
-        git(self.root, "remote", "set-url", "origin", "git@github.com:o/r.git")
-        answers = [Result(0, '{"viewerPermission":"READ"}', "")]
-        self.flow.gh = lambda args, cwd=None, timeout=0: answers[-1]
-        code, out = self.cli("approve")
-        self.assertEqual(code, 1, out)
-        self.assertIn("permiso: READ", out)
-        answers.append(Result(1, "", "error connecting to api.github.com"))
-        code, out = self.cli("approve")
-        self.assertEqual(code, 0, out)
-        self.assertIn("Advertencia", out)
-        answers.append(Result(127, "", "gh not found"))
-        self.assertEqual(self.cli("approve")[0], 1)
-        self.assertEqual(self.cli("approve", "--skip-gh-check")[0], 0)
-
-
-class MetricsTests(GroupCase):
-    def test_data_files_are_not_production_lines(self):
-        for name in ("data.json", "seed.sql.gz", "schema.sql", "a.py"):
-            (self.root / name).write_text("1\n2\n", encoding="utf-8")
-        git(self.root, "add", "-A")
-        git(self.root, "commit", "-q", "-m", "data")
-        metrics = planlib.compute_metrics(self.base, "HEAD", [], cwd=self.root)
-        self.assertEqual(metrics["prod_lines"], 4)
-
-
-if __name__ == "__main__":
-    unittest.main()
+    def test_squashed_prior_general_pr_does_not_release_dependent_pr(self):
+        self.write_plan([feature("a")])
+        planlib.approve(self.plan_dir, "now")
+        self.poll()
+        self.finish("a")
+        self.merge("swarm/mod/a")
+        self.write_plan([feature("b")], pid="next", depends_on_plan="mod")
+        planlib.approve(self.plan_dir, "now")
+        self.poll()
+        self.finish("b")
+        self.merge("swarm/next/b")
+        self.merge("feature/mod", squash=True)
+        self.assertNotIn("feature/next", self.gh.prs)
+        self.assertTrue(planlib.exists(self.plan_dir))

@@ -70,6 +70,43 @@ class RecordTests(unittest.TestCase):
         self.assertIn("# coder → reviewer: login", text)
         self.assertIn("valida la API key", text)
 
+    def test_same_slice_slug_in_two_plans_has_separate_history(self):
+        for plan_id in ("first", "second"):
+            history.record(self.state, "coder-1", {
+                "type": "git_handoff", "task": "login", "plan_id": plan_id,
+            }, ["reviewer-1"], "## Changes\n- tests\n\n## Pending\n- follow up\n")
+        self.assertEqual([entry["plan_id"] for entry in history.read(self.state)], ["first", "second"])
+        for plan_id in ("first", "second"):
+            path = self.state / "history" / "plans" / plan_id / "login" / "001-coder-1-to-reviewer-1.md"
+            self.assertIn(f"- plan_id: {plan_id}", path.read_text())
+        backlog = (self.state / history.BACKLOG_FILE).read_text()
+        self.assertIn("## first/login\n- follow up", backlog)
+        self.assertIn("## second/login\n- follow up", backlog)
+
+    def test_valid_lane_ids_that_share_a_long_prefix_keep_distinct_history(self):
+        prefix = "a" * 60
+        for plan_id, task in ((prefix + "-one", prefix + "-first"),
+                              (prefix + "-one", prefix + "-last"),
+                              (prefix + "-two", prefix + "-first")):
+            history.record(self.state, "coder-1", {"type": "git_handoff", "plan_id": plan_id, "task": task},
+                           ["reviewer-1"], "## Changes\n- tests\n")
+            path = self.state / "history" / "plans" / plan_id / task / "001-coder-1-to-reviewer-1.md"
+            self.assertTrue(path.is_file(), path)
+
+    def test_lane_note_is_visible_under_each_slice_it_addresses(self):
+        history.record(self.state, "specifier", {
+            "type": "note", "message": "Clarification", "plan_id": "checkout",
+            "lane-1-task": "login", "lane-2-task": "search",
+        }, ["coder-1", "reviewer-2"], "Clarification")
+        entry, = history.read(self.state)
+        self.assertEqual(entry["plan_id"], "checkout")
+        self.assertEqual(entry["tasks"], ["login", "search"])
+        base = self.state / "history" / "plans" / "checkout"
+        for task in ("login", "search"):
+            path, = (base / task).glob("*.md")
+            self.assertIn("Clarification", path.read_text())
+        self.assertFalse((base / "general").exists())
+
     def test_notes_go_to_a_general_folder(self):
         history.record(self.state, "architect", {"type": "note", "message": "plan listo"}, ["specifier"], "plan listo")
         self.assertTrue((self.state / "history" / "general" / "001-architect-to-specifier.md").exists())
