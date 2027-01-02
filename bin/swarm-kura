@@ -108,7 +108,7 @@ ${C_BOLD}swarm-kura${C_RESET} $(kura_version) — SwarmForge para tus proyectos
 
 ${C_BOLD}Uso:${C_RESET} swarm-kura <comando> [opciones]
 
-  init [dir] [-l "Go, SQL"] [--team 4|2] [--claude-config DIR]
+  init [dir] [-l "Go, SQL"] [--team 4|lanes] [--lanes 1..3] [--claude-config DIR]
                               Instala el swarm en un proyecto (wizard de equipo, agentes y modelos)
   change [rol...]             Cambia agente, modelo o thinking de uno o más roles
       --agent A --model M [--provider P] [--thinking T]   (sin preguntas)
@@ -143,7 +143,8 @@ cmd_init() {
   while [ $# -gt 0 ]; do
     case "$1" in
       -l | --languages) args+=("$1" "${2:?$1 necesita un valor}"); shift ;;
-      -t | --team) args+=("$1" "${2:?$1 necesita 4 o 2}"); shift ;;
+      -t | --team) args+=("$1" "${2:?$1 necesita 4 o lanes}"); shift ;;
+      --lanes) args+=("$1" "${2:?$1 necesita un entero de 1 a 3}"); shift ;;
       -c | --claude-config) args+=(--claude-config "${2:?$1 necesita una carpeta}"); shift ;;
       -y | --yes) args+=("$1") ;;
       -h | --help) "$ROOT/swarm-init" --help; return 0 ;;

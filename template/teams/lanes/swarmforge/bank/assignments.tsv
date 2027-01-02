@@ -1,0 +1,20 @@
+# Skill bank of lane teams: role type, kind, name and when; TAB separated.
+specifier	skill	how	at startup, before the interview of each new feature request, and for placement questions
+specifier	agent	repo-explorer	launched by the how skill
+specifier	skill	principle-exhaust-the-design-space	during the interview, on a UI or architecture decision with no precedent
+specifier	skill	latest-practices	before settling a technical or UI decision in the interview
+specifier	skill	modern-web-guidance	whenever the work involves HTML, CSS or client-side JavaScript
+specifier	skill	critical-properties	when a slice has Critical properties to specify precisely
+coder	skill	behavior-tests	while implementing every slice and for every defect returned to the lane
+coder	skill	no-comments	while writing code
+coder	skill	real-run	when exercising a slice for real before handing it off
+coder	skill	principle-fix-root-causes	when a test fails or a reviewer returns a defect
+coder	skill	principle-make-operations-idempotent	when writing commands, lifecycle steps, jobs or loops that can retry
+reviewer	skill	blast-radius	on every coder handoff, after reading the diff and before deciding the verdict
+reviewer	skill	principle-fix-root-causes	when finding or fixing a defect
+reviewer	skill	behavior-tests	when judging tests or adding one for a high-risk unproven behavior
+reviewer	skill	no-comments	while writing or fixing code
+reviewer	skill	real-run	when exercising a slice for real
+reviewer	skill	security-audit	in the security review of every slice, in its specified mode
+reviewer	skill	critical-properties	when a slice has Critical properties whose tests need targeted review
+reviewer	skill	principle-make-operations-idempotent	when reviewing migrations, lifecycle steps, jobs or retries

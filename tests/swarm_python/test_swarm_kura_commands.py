@@ -130,7 +130,21 @@ class ClaudeConfigForwardingTests(unittest.TestCase):
         self.assertEqual(self.kura("update-project", str(self.project), "--yes", "--claude-config", "/c/t"),
                          [f"--update --yes --claude-config /c/t {self.project}"])
 
-    def test_init_passes_the_account_to_swarm_init(self):
+    def test_init_passes_the_lane_team_count_and_account_to_swarm_init(self):
         (self.project / "swarmforge" / "swarmforge.conf").unlink()
-        self.assertEqual(self.kura("init", "--team", "2", "--claude-config", "/c/t"),
-                         [f"--team 2 --claude-config /c/t {self.project}"])
+        self.assertEqual(
+            self.kura("init", "--team", "lanes", "--lanes", "2", "--claude-config", "/c/t"),
+            [f"--team lanes --lanes 2 --claude-config /c/t {self.project}"],
+        )
+
+    def test_help_offers_lanes_instead_of_the_retired_duo(self):
+        result = subprocess.run(
+            ["bash", str(self.root / "bin/swarm-kura"), "help"],
+            capture_output=True,
+            text=True,
+            env={**os.environ, "HOME": str(self.home)},
+        )
+        self.assertEqual(result.returncode, 0)
+        self.assertIn("--team 4|lanes", result.stderr)
+        self.assertIn("--lanes 1..3", result.stderr)
+        self.assertNotIn("--team 4|2", result.stderr)

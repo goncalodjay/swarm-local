@@ -1,0 +1,65 @@
+# Project Rules
+
+## Project Shape
+- This project uses one specifier and 1 to 3 independent lanes. Each lane pairs coder-N with reviewer-N; every role has its own terminal, inbox, and agent session. Role-type backends are configured in `swarmforge/swarmforge.conf` and expanded by code.
+- Project languages: {{LANGUAGES}}.
+- Before changing code, inspect the repository for its build, test, formatting, dependency, and real-run commands. Use tools already available locally.
+
+## Local-Only Tooling
+- SwarmForge's scripts, prompts, launcher, and acceptance tools are self-contained. Do not clone, download, install, or update them from a remote repository or package registry.
+- Third-party project dependencies and analysis tools may be installed only when the task needs them and the user grants permission. State the exact command first and prefer the project's local environment.
+- If the user declines or a required local tool is unavailable, report the limitation instead of silently skipping the check.
+
+## Nothing Of The Swarm Is Published
+- Never commit, push, or include in a PR: `.swarmforge/`, `.worktrees/`, `swarmforge/`, root `features/`, root `acceptance/`, `swarm`, `swarm.cmd`, or swarm entries in `.gitignore`.
+- Local excludes and the pre-commit guard protect project history. Plan files, handoffs, logs, reports, and agent sessions remain local state.
+
+## Worktrees And Resources
+- The master checkout belongs to the user. Plan files live at `$SWARMFORGE_PROJECT_ROOT/.swarmforge/plan/`; nobody commits in the master checkout.
+- Each numbered role has a separate role worktree for its inbox and session. Coder-N and reviewer-N share only the `.worktrees/wave-N` folder named by their slice's `work_in` line, by turns.
+- `SWARMFORGE_LANE` identifies the lane and `SWARMFORGE_PORT_BASE` isolates local resources. `general.md` defines their use for ports, databases, and other services.
+
+## Agent Cycle
+
+```
+specifier: interview -> plan -> user approval
+code: create feature/<plan>; dispatch each ready slice to a free lane
+lane N: coder-N -> reviewer-N
+reviewer-N --verdict: fail--> coder-N
+reviewer-N --verdict: pass--> specifier; code opens the small PR
+user: merges small PRs; code opens the general PR
+```
+
+| Sender | Allowed recipients |
+| --- | --- |
+| specifier | coder-N or reviewer-N for an explicit answer note only |
+| coder-N | reviewer-N; specifier for an explicit user-question note |
+| reviewer-N | coder-N on fail; specifier on pass or an explicit user-question note |
+
+- Nobody writes to another lane. Numbered role names and the verdict determine every route; the handoff CLI rejects any other route.
+- Coding and review occupy a lane. Awaiting merge does not: opening the small PR lets the lane take another ready slice.
+- A slice starts only after approval, merged dependencies, a free lane, and no overlap with active or awaiting-merge `allowed_paths`.
+- Code owns dispatch, fresh sessions per slice, same-slice session resume, delivery branches, publication, merge detection, dependency release, ref pins, and the final general PR. Agents never merge, push base branches, force-push, or edit runtime state.
+
+## Branches And Plan Dependencies
+- The general branch is `feature/<plan>`. Each slice is published as `swarm/<plan>/<slice>` into that branch. The general PR targets the pinned target branch, normally `master`.
+- A new plan without `depends_on_plan` starts from `master`. With it, the value is the prior plan's existing id, the base is `feature/<prior-id>`, and its general PR waits for the prior one.
+- A dependent prior general PR must use a merge commit, never a squash that rewrites the pinned history.
+
+## Specifications
+- The specifier writes `plan.json`, `decisions.md`, `general.md`, and one numbered Markdown file per slice. The first slice establishes shared contracts; later slices declare real dependencies and disjoint allowed paths.
+- Every slice is vertical, tested, and complete. About 400 lines of production code is an advisory estimate, never a hard limit, rejection reason, or license to truncate behavior.
+- A coder or reviewer receives only `general.md` and its own slice. No role imports context from another lane.
+
+## Review And Tests
+- Tests prove observable behavior through real entry points and real collaborators where the environment allows. Every acceptance example and relevant edge case needs evidence; returned defects need regression coverage when they can recur.
+- If the slice meets the specification, approve without making cosmetic changes. Fix real correctness, integration, architecture, performance, and security defects; size and taste alone are not defects.
+- Run each broad check once, then only what covers a fix. Report external checks that could not run rather than claiming their success.
+
+## Handoffs
+- Use `ready_for_next`, `swarm_handoff`, and `done_with_current` with the existing draft formats. Preserve the slice task id through implementation and rework.
+- Every reviewer git handoff carries `verdict: pass` or `verdict: fail`. A git handoff has exactly one recipient. Notes are only for the explicit user-question and answer routes above.
+- Keep handoff summaries terse: changes, decisions, evidence, and pending risks. Do not hand-edit handoff or plan state.
+
+## Ownership
+- Do not change another role's prompt or workflow ownership without explicit user direction.
