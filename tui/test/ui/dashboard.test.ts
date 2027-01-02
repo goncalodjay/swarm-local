@@ -3,18 +3,16 @@ import assert from "node:assert/strict";
 import { createTestRenderer } from "@opentui/core/testing";
 import { FrameMount } from "../../src/ui/dashboard.ts";
 import { darkTheme, monochromeTheme, selectTheme, statusColor } from "../../src/theme.ts";
-import type { FrameModel } from "../../src/render.ts";
+import { planLines, type FrameModel } from "../../src/render.ts";
+import { currentPlan } from "../../src/plan.ts";
 import { agent, agentsForRoles, model, roles } from "../helpers/model.ts";
 
 const WIDTH = 120;
 const HEIGHT = 40;
 
 /** Render a model through the real OpenTUI pipeline and return the frame. */
-async function frameOf(m: FrameModel, theme = darkTheme): Promise<string> {
-  const { renderer, renderOnce, captureCharFrame } = await createTestRenderer({
-    width: WIDTH,
-    height: HEIGHT,
-  });
+async function frameAt(m: FrameModel, width: number, height: number, theme = darkTheme): Promise<string> {
+  const { renderer, renderOnce, captureCharFrame } = await createTestRenderer({ width, height });
   const mount = new FrameMount(renderer, theme);
   try {
     mount.update(m);
@@ -24,6 +22,38 @@ async function frameOf(m: FrameModel, theme = darkTheme): Promise<string> {
     mount.destroy();
     renderer.destroy();
   }
+}
+
+function frameOf(m: FrameModel, theme = darkTheme): Promise<string> {
+  return frameAt(m, WIDTH, HEIGHT, theme);
+}
+
+function laneModel(lanes: number, cols = 80, rows = 24): FrameModel {
+  const names = ["specifier", ...Array.from({ length: lanes }, (_, index) => [`coder-${index + 1}`, `reviewer-${index + 1}`]).flat()];
+  const expandedRoles = names.map((name, index) => ({ ...roles[index % roles.length]!, role: name }));
+  const activePlan = currentPlan(JSON.stringify({
+    id: "billing", title: "Billing lanes", status: "approved", general_file: "general.md",
+    features: Array.from({ length: lanes }, (_, index) => ({
+      id: ["api", "ui", "worker"][index]!, lane: index + 1,
+      status: index === 0 ? "awaiting_merge" : index === 1 ? "review" : "coding",
+    })),
+  }), ["01-api.md", "02-ui.md", "03-worker.md"]);
+  const agents = expandedRoles.map((role, index) => agent(
+    role,
+    index === 0 ? "waiting" : role.role === "coder-2" ? "spinner" : role.role.startsWith("coder-") ? "dot" : "blank",
+    null,
+  ));
+  return model("dashboard", agents, 1, {
+    roles: expandedRoles,
+    activePlan,
+    plan: planLines(activePlan),
+    terminalSize: { cols, rows },
+    focus: "agents",
+    recent: [
+      { text: "Recent messages (h: full history):", tone: "default" },
+      { text: "  12-03 11:00  coder-1 → reviewer-1  billing/api", tone: "default" },
+    ],
+  });
 }
 
 test("dashboard frame draws both panels", async () => {
@@ -203,4 +233,86 @@ test("the detail panel shows recent messages and h opens the history in place of
   assert.ok(frame.includes("terminé"));
   assert.ok(!frame.includes("Last answer from coder:"), "scrolled past the first line");
   assert.ok(!frame.includes("Detail — coder"));
+});
+
+test("one to three expanded lanes stay dense and navigable at 80 columns", async () => {
+  for (const lanes of [1, 2, 3]) {
+    const frame = await frameAt(laneModel(lanes), 80, 24);
+    assert.ok(frame.includes(`Lane ${lanes} ·`), `lane ${lanes} heading missing`);
+    assert.ok(frame.includes(`[lane ${lanes}]`), `compact lane ${lanes} menu missing`);
+    assert.ok(!frame.includes("[coder-1]"), "expanded roles overflow the menu");
+    assert.ok(frame.includes("PR not open"), "unpublished PR state missing");
+    assert.ok(frame.includes("Plan billing · approved"), "active plan missing");
+    assert.ok(frame.includes("Recent messages"), "recent messages should follow the active plan");
+    for (const line of frame.split("\n")) {
+      assert.ok(line.length <= 80, `line overflows ${lanes} lane narrow frame: ${line.length}`);
+    }
+  }
+});
+
+test("the complete Markdown viewport renders the scrolled tail", async () => {
+  const m = laneModel(2);
+  m.documentView = {
+    title: "01-api.md",
+    lines: Array.from({ length: 80 }, (_, index) => index === 0 ? "# API" : `slice ${index + 1}`),
+    scroll: 79,
+  };
+  const frame = await frameAt(m, 80, 24);
+  assert.ok(frame.includes("Plan — 01-api.md"));
+  assert.ok(frame.includes("slice 80"));
+  assert.ok(!frame.includes("Detail — coder-1"));
+});
+
+test("narrow lane chrome truncates metadata and keeps the full specifier phase", async () => {
+  const frame = await frameAt(laneModel(2), 80, 24);
+  assert.ok(frame.includes("specifier plan approved"));
+  assert.ok(frame.includes("Herdr: not detected"));
+  assert.ok(!frame.split("\n").some((line) => line.trim() === "worktree)"));
+  assert.ok(!frame.split("\n").some((line) => line.trim() === "billing/api"));
+  assert.ok(frame.includes("p/o docs"));
+});
+
+test("awaiting approval stays readable at 80 columns while the specifier works", async () => {
+  const m = laneModel(2);
+  m.agents[0] = agent(m.roles[0]!, "spinner", null);
+  m.activePlan = currentPlan(JSON.stringify({
+    id: "billing", title: "Billing lanes", status: "draft", general_file: "general.md",
+    features: [{ id: "api", status: "pending" }],
+  }), ["01-api.md"]);
+  m.plan = planLines(m.activePlan);
+  const frame = await frameAt(m, 80, 24);
+  assert.ok(frame.includes("specifier awaiting approval"));
+  assert.ok(frame.includes("Plan billing · awaiting approval"));
+});
+
+test("plan metadata cannot emit terminal controls or extra rows", async () => {
+  const m = laneModel(1);
+  m.plan = [{ text: "Plan bad\u001b[2J\nInjected", tone: "default" }];
+  const frame = await frameAt(m, 80, 24);
+  assert.ok(!frame.includes("\u001b"));
+  assert.ok(frame.includes("Plan bad[2JInjected"));
+});
+
+test("clicking general and slice Markdown emits the matching read-only document actions", async () => {
+  const { renderer, renderOnce, captureCharFrame, mockMouse } = await createTestRenderer({ width: 80, height: 24 });
+  const actions: Array<{ type: string; document?: { path: string } }> = [];
+  const mount = new FrameMount(renderer, darkTheme, (action) => actions.push(action));
+  try {
+    mount.update(laneModel(2));
+    await renderOnce();
+    const lines = captureCharFrame().split("\n");
+    for (const label of ["general.md", "2/ui · review"]) {
+      const y = lines.findIndex((line) => line.includes(label));
+      const x = lines[y]?.indexOf(label) ?? -1;
+      assert.ok(y >= 0 && x >= 0, `${label} row not rendered`);
+      await mockMouse.click(x, y);
+    }
+    assert.deepEqual(actions, [
+      { type: "open-document", document: { kind: "general", path: "general.md" } },
+      { type: "open-document", document: { kind: "slice", path: "features/02-ui.md", sliceId: "ui" } },
+    ]);
+  } finally {
+    mount.destroy();
+    renderer.destroy();
+  }
 });

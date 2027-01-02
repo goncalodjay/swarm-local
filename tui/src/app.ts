@@ -6,7 +6,8 @@ import { agentState, isAnimatedMarker } from "./status.ts";
 import { child } from "./logger.ts";
 import { findAgentForRole } from "./herdr.ts";
 import { historyViewLines, type HistoryEntry } from "./history.ts";
-import type { GroupView } from "./plan.ts";
+import { currentLaneSlice, roleLane, type GroupView, type PlanDocument, type PlanView } from "./plan.ts";
+import { markdownLines, wrapMarkdownLine } from "./terminal.ts";
 import { notifyBlocked, notifyFinished } from "./sound.ts";
 import { alertNeedsHuman } from "./notifications.ts";
 
@@ -83,6 +84,8 @@ export interface TuiIO {
   markAttached(role: string | null): void;
   /** The feature group of the plan being built, or null. */
   readGroup(): GroupView | null;
+  readPlan(): PlanView | null;
+  readDocument(document: PlanDocument): string | null;
   /** Every delivered handoff with its summary, oldest first. */
   readHistory(): HistoryEntry[];
   /** The role's screen when it last finished a turn, or null. */
@@ -147,6 +150,9 @@ export class App {
   attachedRole: string | null = null;
   history: HistoryEntry[] = [];
   group: GroupView | null = null;
+  plan: PlanView | null = null;
+  documentView: { title: string; lines: string[]; scroll: number } | null = null;
+  private documentWrap: { source: string[]; width: number; lines: string[] } | null = null;
   lastAnswers: Record<string, string | null> = {};
   /** The full history of one role, opened with `h`; null when closed. */
   historyView: { role: string; scroll: number } | null = null;
@@ -189,6 +195,7 @@ export class App {
     this.alertWaitingAgents();
     this.openWokenRole();
     this.group = this.io.readGroup();
+    this.plan = this.io.readPlan();
     this.refreshHistory();
   }
 
@@ -208,6 +215,69 @@ export class App {
     if (!this.historyView) return [];
     const role = this.historyView.role;
     return historyViewLines(role, this.history, this.lastAnswers[role] ?? null);
+  }
+
+  openDocument(document: PlanDocument): void {
+    const text = this.io.readDocument(document);
+    if (text === null) {
+      this.hint = `Cannot open ${document.path} safely`;
+      return;
+    }
+    this.historyView = null;
+    this.documentView = {
+      title: document.path.split("/").at(-1) ?? document.path,
+      lines: markdownLines(text),
+      scroll: 0,
+    };
+  }
+
+  documentLines(): string[] {
+    if (!this.documentView) return [];
+    const width = Math.max(8, this.io.terminalSize().cols - 6);
+    if (this.documentWrap?.source === this.documentView.lines && this.documentWrap.width === width) {
+      return this.documentWrap.lines;
+    }
+    const lines = this.documentView.lines.flatMap((line) => wrapMarkdownLine(line, width));
+    this.documentWrap = { source: this.documentView.lines, width, lines };
+    return lines;
+  }
+
+  private openSelectedSlice(): void {
+    const role = this.agents[this.selection]?.role;
+    const lane = role ? roleLane(role) : null;
+    const slice = lane === null ? null : currentLaneSlice(this.plan, lane);
+    if (!slice?.document) {
+      this.hint = "No generated slice for the selected role";
+      return;
+    }
+    this.openDocument(slice.document);
+  }
+
+  private scrollDocument(key: Key): void {
+    const view = this.documentView;
+    if (!view) return;
+    const page = Math.max(1, this.io.terminalSize().rows - 8);
+    const max = Math.max(0, this.documentLines().length - page);
+    switch (key) {
+      case "down":
+      case "j":
+        view.scroll = Math.min(max, view.scroll + 1);
+        break;
+      case "up":
+      case "k":
+        view.scroll = Math.max(0, view.scroll - 1);
+        break;
+      case "end":
+      case "G":
+        view.scroll = max;
+        break;
+      case "home":
+      case "g":
+        view.scroll = 0;
+        break;
+      default:
+        break;
+    }
   }
 
   private scrollHistory(key: Key): void {
@@ -371,6 +441,11 @@ export class App {
     } else if (this.view === "too-small") {
       this.view = "dashboard";
     }
+    if (this.documentView) {
+      const page = Math.max(1, size.rows - 8);
+      const max = Math.max(0, this.documentLines().length - page);
+      this.documentView.scroll = Math.min(this.documentView.scroll, max);
+    }
     this.logViewTransition();
   }
 
@@ -412,6 +487,11 @@ export class App {
     }
     if (this.helpOpen) {
       if (key === "quit" || key === "esc" || key === "?") this.helpOpen = false;
+      return;
+    }
+    if (this.documentView && this.mode !== "prefix") {
+      if (key === "quit" || key === "esc" || key === "p" || key === "o") this.documentView = null;
+      else this.scrollDocument(key);
       return;
     }
     if (this.historyView && this.mode !== "prefix") {
@@ -470,10 +550,18 @@ export class App {
         const agent = this.agents[this.selection];
         if (agent) {
           this.refreshHistory();
+          this.documentView = null;
           this.historyView = { role: agent.role, scroll: 0 };
         }
         break;
       }
+      case "p":
+        if (this.plan) this.openDocument(this.plan.general);
+        else this.hint = "No active plan";
+        break;
+      case "o":
+        this.openSelectedSlice();
+        break;
       default:
         break;
     }
@@ -498,7 +586,10 @@ export class App {
       log.debug({ event: "menu_disabled", item }, "menu item disabled");
       return;
     }
-    const roleIndex = this.roles.findIndex((role) => role.role === item);
+    const lane = /^lane-(\d+)$/.exec(item)?.[1];
+    const roleIndex = lane
+      ? this.roles.findIndex((role) => role.role === `coder-${lane}`)
+      : this.roles.findIndex((role) => role.role === item);
     if (roleIndex >= 0) {
       this.focus = "agents";
       this.selection = roleIndex;

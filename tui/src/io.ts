@@ -1,8 +1,8 @@
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { parseHistory, type HistoryEntry } from "./history.ts";
-import { currentGroup, type GroupView } from "./plan.ts";
+import { currentGroup, currentPlan, type GroupView, type PlanDocument, type PlanView } from "./plan.ts";
 import { parseRoles } from "./roles.ts";
 import { readHandoffSnapshot } from "./handoffs.ts";
 import { appendLogEntry, logPathForRoot } from "./log.ts";
@@ -154,6 +154,53 @@ export function parseLifecycles(text: string): Record<string, Lifecycle> {
     }
   }
   return out;
+}
+
+/** A regular file or directory below root, with no symlink path components. */
+function confinedPath(root: string, relative: string, kind: "file" | "directory", extension?: string): string | null {
+  if (relative === "" || relative.includes("\\") || path.isAbsolute(relative) || /[\x00-\x1f\x7f]/.test(relative)) return null;
+  const segments = relative.split("/");
+  if (segments.some((segment) => segment === "" || segment === "." || segment === "..")) return null;
+  if (extension && !relative.endsWith(extension)) return null;
+  const base = path.resolve(root);
+  const resolved = path.resolve(base, relative);
+  if (resolved !== base && !resolved.startsWith(`${base}${path.sep}`)) return null;
+  let current = base;
+  try {
+    for (const [index, segment] of segments.entries()) {
+      current = path.join(current, segment);
+      const stat = lstatSync(current);
+      if (stat.isSymbolicLink()) return null;
+      const last = index === segments.length - 1;
+      if (!last && !stat.isDirectory()) return null;
+      if (last && (kind === "file" ? !stat.isFile() : !stat.isDirectory())) return null;
+    }
+    return current;
+  } catch {
+    return null;
+  }
+}
+
+function readConfinedText(root: string, relative: string, extension: string): string | null {
+  const file = confinedPath(root, relative, "file", extension);
+  if (!file) return null;
+  try {
+    return readFileSync(file, "utf8");
+  } catch {
+    return null;
+  }
+}
+
+function planFeatureFiles(root: string): string[] {
+  const dir = confinedPath(root, ".swarmforge/plan/features", "directory");
+  if (!dir) return [];
+  try {
+    return readdirSync(dir, { withFileTypes: true })
+      .filter((entry) => entry.isFile() && entry.name.endsWith(".md"))
+      .map((entry) => entry.name);
+  } catch {
+    return [];
+  }
 }
 
 export class FileSystemTuiIO implements TuiIO {
@@ -336,6 +383,16 @@ export class FileSystemTuiIO implements TuiIO {
     } catch {
       return null;
     }
+  }
+
+  readPlan(): PlanView | null {
+    const text = readConfinedText(this.root, ".swarmforge/plan/plan.json", ".json");
+    return text === null ? null : currentPlan(text, planFeatureFiles(this.root));
+  }
+
+  readDocument(document: PlanDocument): string | null {
+    if (path.isAbsolute(document.path)) return null;
+    return readConfinedText(this.root, `.swarmforge/plan/${document.path}`, ".md");
   }
 
   readHistory(): HistoryEntry[] {

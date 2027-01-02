@@ -14,6 +14,8 @@ export interface HistoryEntry {
   to: string[];
   type: string;
   task: string;
+  tasks: string[];
+  plan: string;
   commit: string;
   verdict: string;
   message: string;
@@ -42,6 +44,8 @@ export function parseHistory(text: string): HistoryEntry[] {
       to: Array.isArray(raw.to) ? raw.to.filter((r): r is string => typeof r === "string") : [],
       type: str(raw.type),
       task: str(raw.task),
+      tasks: Array.isArray(raw.tasks) ? [...new Set(raw.tasks.map(str).filter(Boolean))] : [],
+      plan: str(raw.plan_id) || str(raw.plan),
       commit: str(raw.commit),
       verdict: str(raw.verdict),
       message: str(raw.message),
@@ -64,7 +68,9 @@ export function shortTime(at: string): string {
 
 /** One-line heading of an entry: when, who to whom, about what. */
 export function entryHeading(e: HistoryEntry): string {
-  const what = e.task || e.message || e.type;
+  const tasks = e.tasks.length > 1 ? `[${e.tasks.join(", ")}]` : e.tasks[0];
+  const subject = tasks || e.task || e.message || e.type;
+  const what = e.plan ? `${e.plan}${subject ? `/${subject}` : ""}` : subject;
   const verdict = e.verdict ? ` [${e.verdict}]` : "";
   return `${shortTime(e.at)}  ${e.from} → ${e.to.join(",")}  ${what}${verdict}`;
 }

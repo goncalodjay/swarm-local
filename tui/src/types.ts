@@ -104,6 +104,8 @@ export type Key =
   | "tab"
   | "ctrl+k"
   | "h"
+  | "p"
+  | "o"
   | "?";
 
 export interface TerminalSize {

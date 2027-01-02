@@ -10,7 +10,7 @@
 
 import { REQUIRED_SIZE, type App } from "./app.ts";
 import { entriesFor, entryGist, entryHeading, lastLines, type HistoryEntry } from "./history.ts";
-import type { GroupView } from "./plan.ts";
+import { currentLaneSlice, roleLane, type GroupView, type PlanDocument, type PlanSlice, type PlanView } from "./plan.ts";
 import { isDisabledMenuItem, MENU_DASHBOARD, menuItems } from "./menu.ts";
 import { lifecycleLabel } from "./status.ts";
 import type { AgentState, FocusTarget, HandoffInfo, Mode, Role, Status, TerminalSize } from "./types.ts";
@@ -45,6 +45,11 @@ export interface FrameModel {
   group?: DetailLine[];
   /** The open full-history view (`h`), or null. */
   historyView: { role: string; lines: string[]; scroll: number } | null;
+  /** Active plan rows, with general and slice document actions. */
+  plan?: DetailLine[];
+  activePlan?: PlanView | null;
+  /** Complete read-only Markdown view (`p` general, `o` slice), or null. */
+  documentView?: { title: string; lines: string[]; scroll: number } | null;
 }
 
 export function frameModel(app: App): FrameModel {
@@ -72,9 +77,14 @@ export function frameModel(app: App): FrameModel {
     spinnerFrame: app.spinnerFrame,
     detachHint: app.detachHint,
     group: groupLines(app.group),
-    recent: recentLines(app.agents[app.selection]?.role ?? null, app.history, app.lastAnswers),
+    plan: planLines(app.plan ?? null),
+    activePlan: app.plan ?? null,
+    recent: recentLines(app.agents[app.selection]?.role ?? null, app.history, app.lastAnswers, app.plan?.id ?? null),
     historyView: app.historyView
       ? { role: app.historyView.role, lines: app.historyLines(), scroll: app.historyView.scroll }
+      : null,
+    documentView: app.documentView
+      ? { ...app.documentView, lines: app.documentLines() }
       : null,
   };
 }
@@ -87,6 +97,32 @@ export function groupLines(group: GroupView | null): DetailLine[] {
   ];
 }
 
+export function planLines(plan: PlanView | null): DetailLine[] {
+  if (!plan) return [];
+  const phase = plan.status === "draft" ? "awaiting approval" : plan.status;
+  const lines: DetailLine[] = [
+    { text: `Plan ${plan.id} · ${phase}`, tone: "default" },
+    { text: `  p ${plan.general.path}`, tone: "muted", document: plan.general },
+  ];
+  for (const slice of plan.slices) {
+    const status = sliceStageLabel(slice);
+    const lane = slice.lane === null ? "" : `${slice.lane}/`;
+    lines.push({
+      text: `  ${slice.document ? "o" : "-"} ${lane}${slice.id} · ${status}`,
+      tone: "muted",
+      ...(slice.document ? { document: slice.document } : {}),
+    });
+  }
+  return lines;
+}
+
+function sliceStageLabel(slice: PlanSlice): string {
+  if (slice.status !== "awaiting_merge") return slice.status;
+  if (slice.lane === null) return "PR pending";
+  if (slice.prClosed) return "PR closed";
+  return slice.prRecorded ? "awaiting merge" : "PR not open";
+}
+
 const RECENT_MESSAGES = 3;
 const RECENT_ANSWER_LINES = 6;
 
@@ -95,10 +131,14 @@ export function recentLines(
   role: string | null,
   history: HistoryEntry[],
   lastAnswers: Record<string, string | null>,
+  activePlan: string | null = null,
 ): DetailLine[] {
   if (!role) return [];
   const lines: DetailLine[] = [];
-  const mine = entriesFor(history, role).slice(-RECENT_MESSAGES).reverse();
+  const entries = entriesFor(history, role);
+  const identified = activePlan !== null && entries.some((entry) => entry.plan !== "");
+  const relevant = identified ? entries.filter((entry) => entry.plan === activePlan) : entries;
+  const mine = relevant.slice(-RECENT_MESSAGES).reverse();
   if (mine.length > 0) {
     lines.push({ text: "Recent messages (h: full history):", tone: "default" });
     for (const e of mine) {
@@ -252,7 +292,7 @@ export function menuEntries(
     const disabled = isDisabledMenuItem(item);
     return {
       item,
-      text: disabled ? `(${item})` : `[${item}]`,
+      text: `${disabled ? "(" : "["}${item.replace(/^lane-(\d+)$/, "lane $1")}${disabled ? ")" : "]"}`,
       disabled,
       active: focus === "menu" && index === menuFocus,
       isDashboard: item === MENU_DASHBOARD,
@@ -293,11 +333,59 @@ export function renderAgentsPanel(agents: AgentState[], selection: number, frame
   return agents.map((agent, index) => renderAgentRow(agent, index === selection, frame));
 }
 
+export type AgentPanelRow =
+  | { kind: "lane"; text: string }
+  | { kind: "agent"; agentIndex: number; parts: AgentRowParts };
+
+function specifierPhaseLabel(plan: PlanView | null): string {
+  if (!plan) return "interview";
+  if (plan.status === "approved") return "plan approved";
+  if (plan.status === "done") return "plan done";
+  return plan.status === "draft" ? "awaiting approval" : "plan status unknown";
+}
+
+/** Dense lane headings interleaved with the same selectable role rows. */
+export function agentPanelRows(agents: AgentState[], plan: PlanView | null, selection = -1, frame = 0): AgentPanelRow[] {
+  const laneTeam = agents.some((agent) => roleLane(agent.role) !== null);
+  if (!laneTeam) {
+    return agents.map((agent, agentIndex) => ({
+      kind: "agent", agentIndex, parts: agentRowParts(agent, agentIndex === selection, frame),
+    }));
+  }
+  const rows: AgentPanelRow[] = [];
+  const seen = new Set<number>();
+  for (const [agentIndex, agent] of agents.entries()) {
+    const lane = roleLane(agent.role);
+    if (lane === null) {
+      const parts = agentRowParts(agent, agentIndex === selection, frame);
+      if (agent.role === "specifier") parts.rest = ` ${agent.role} ${specifierPhaseLabel(plan)}`;
+      rows.push({ kind: "agent", agentIndex, parts });
+      continue;
+    }
+    if (!seen.has(lane)) {
+      const slice = currentLaneSlice(plan, lane);
+      rows.push({ kind: "lane", text: `Lane ${lane}${slice ? ` · ${slice.id}` : ""}` });
+      seen.add(lane);
+    }
+    rows.push({
+      kind: "agent",
+      agentIndex,
+      parts: {
+        selector: agentIndex === selection ? "> " : "  ",
+        glyph: markerGlyph(agent.marker, frame),
+        rest: ` ${agent.role} ${statusLabel(agent.status)}`,
+      },
+    });
+  }
+  return rows;
+}
+
 /** A detail line plus the semantic role its value carries. */
 export interface DetailLine {
   text: string;
   tone: "default" | "muted" | "status";
   status?: Status;
+  document?: PlanDocument;
 }
 
 export function detailLines(agent: AgentState | null): DetailLine[] {
@@ -311,7 +399,7 @@ export function detailLines(agent: AgentState | null): DetailLine[] {
   } else if (agent.herdrStatus !== null) {
     lines.push({ text: `Herdr: ${agent.herdrStatus}`, tone: "default" });
   } else {
-    lines.push({ text: "Herdr: not detected (no agent in this worktree)", tone: "muted" });
+    lines.push({ text: "Herdr: not detected", tone: "muted" });
   }
   if (agent.terminalTitle) {
     lines.push({ text: `Title: ${agent.terminalTitle}`, tone: "default" });
@@ -359,16 +447,16 @@ export function renderDetailPane(agent: AgentState | null): string[] {
   return [detailTitle(agent), ...detailLines(agent).map((line) => line.text)];
 }
 
-export function renderLegend(frame = 0): string {
-  return `${markerGlyph("spinner", frame)} working · ${markerGlyph("waiting", frame)} waiting · ${markerGlyph("dot")} finished · (blank) idle`;
+export function renderLegend(frame = 0, laneTeam = false): string {
+  const pr = laneTeam ? "" : " · ○ PR pending";
+  return `${markerGlyph("spinner", frame)} working · ${markerGlyph("waiting", frame)} waiting · ${markerGlyph("dot")} finished${pr} · blank idle`;
 }
 
-export function renderFooter(mode: Mode, hint: string | null, helpOpen: boolean, detach = ""): string {
+export function renderFooter(mode: Mode, hint: string | null, helpOpen: boolean, _detach = ""): string {
   if (hint !== null) return hint;
   if (helpOpen) return "q / Esc close help";
   if (mode === "prefix") return "Tab cycle focus · ? help · q quit · Esc cancel";
-  const enter = detach === "" ? "Enter open terminal" : `Enter open terminal (${detach})`;
-  return `↑/↓ select · ${enter} · h history · Ctrl+k menu · q quit`;
+  return "↑/↓ select · Enter terminal · p/o docs · h history · Ctrl+k menu · q quit";
 }
 
 export function renderError(errorMessage: string): string[] {
@@ -389,6 +477,8 @@ export const HELP_ROWS: ReadonlyArray<readonly [string, string]> = [
   ["Motion", "↑/↓ · j/k   select"],
   ["Jump", "Home/End · g/G"],
   ["h", "history of the selected agent"],
+  ["p / o", "general plan / active lane slice"],
+  ["Attached", "Ctrl+k q back"],
   ["Menu", "←/→ · Enter  select"],
   ["Ctrl+k", "Tab   cycle focus"],
   ["Ctrl+k", "?     help"],

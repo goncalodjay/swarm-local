@@ -37,3 +37,10 @@ test("menuItemIndex finds the item or falls back to the first", () => {
   assert.equal(menuItemIndex(menuItems(roles), "costs"), 4);
   assert.equal(menuItemIndex(menuItems(roles), "missing"), 0);
 });
+
+test("expanded lane roles have one compact menu item per lane", () => {
+  const expanded = ["specifier", "coder-1", "reviewer-1", "coder-2", "reviewer-2", "coder-3", "reviewer-3"]
+    .map((role, index) => ({ ...roles[index % roles.length]!, role }));
+  assert.deepEqual(menuItems(expanded), ["dashboard", "specifier", "lane-1", "lane-2", "lane-3", "logs", "costs"]);
+  assert.deepEqual(menuItems(roles), ["dashboard", "specifier", "coder", "logs", "costs"]);
+});

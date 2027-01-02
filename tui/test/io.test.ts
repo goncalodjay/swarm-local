@@ -1,6 +1,9 @@
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
-import { detachHint, NESTED_HERDR_HINT, nestedHerdrBlocked, parseLastExit, parseLifecycles, parseTerminalId, planAttach } from "../src/io.ts";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { detachHint, FileSystemTuiIO, NESTED_HERDR_HINT, nestedHerdrBlocked, parseLastExit, parseLifecycles, parseTerminalId, planAttach } from "../src/io.ts";
 
 const refused = () => "error: nested herdr is disabled by default.\nsee configuration if you want to enable it.";
 const noTerminal = () => "herdr: cannot attach without a usable terminal";
@@ -94,4 +97,50 @@ describe("parseTerminalId", () => {
 test("detachHint names ctrl+k q except on Windows", () => {
   assert.equal(detachHint("darwin"), "Ctrl+k q back");
   assert.equal(detachHint("win32"), "");
+});
+
+test("reads the active plan and complete generated Markdown from disk", (t) => {
+  const root = mkdtempSync(path.join(os.tmpdir(), "tui-plan-read-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const planDir = path.join(root, ".swarmforge", "plan");
+  mkdirSync(path.join(planDir, "features"), { recursive: true });
+  writeFileSync(path.join(planDir, "plan.json"), JSON.stringify({
+    id: "billing", title: "Billing", status: "approved", general_file: "general.md",
+    features: [{ id: "api", lane: 1, status: "review" }],
+  }));
+  writeFileSync(path.join(planDir, "general.md"), "# General\n\nAll of the plan.\n");
+  writeFileSync(path.join(planDir, "features", "01-api.md"), "# API\n\nEvery slice line.\n");
+
+  const io = new FileSystemTuiIO(root);
+  const plan = io.readPlan();
+  assert.equal(plan?.id, "billing");
+  assert.equal(io.readDocument(plan!.general), "# General\n\nAll of the plan.\n");
+  assert.equal(io.readDocument(plan!.slices[0]!.document!), "# API\n\nEvery slice line.\n");
+});
+
+test("refuses traversal, absolute paths and symlinks for plan files", (t) => {
+  const root = mkdtempSync(path.join(os.tmpdir(), "tui-plan-safe-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const planDir = path.join(root, ".swarmforge", "plan");
+  mkdirSync(path.join(planDir, "features"), { recursive: true });
+  const outside = path.join(root, "outside.md");
+  writeFileSync(outside, "outside secret");
+  writeFileSync(path.join(planDir, "plan.json"), JSON.stringify({
+    id: "billing", status: "draft", general_file: "../outside.md",
+    features: [{ id: "api", lane: 1, status: "pending" }],
+  }));
+  symlinkSync(outside, path.join(planDir, "features", "01-api.md"));
+  const io = new FileSystemTuiIO(root);
+  const plan = io.readPlan();
+
+  assert.equal(io.readDocument(plan!.general), null);
+  assert.equal(io.readDocument({ kind: "general", path: "../../outside.md" }), null);
+  assert.equal(io.readDocument({ kind: "slice", path: "features/01-api.md", sliceId: "api" }), null);
+  assert.equal(io.readDocument({ kind: "general", path: outside }), null);
+  assert.equal(io.readDocument({ kind: "general", path: "..\\outside.md" }), null);
+
+  const linkedRoot = path.join(root, "linked-project");
+  mkdirSync(path.join(linkedRoot, ".swarmforge", "plan"), { recursive: true });
+  symlinkSync(path.join(planDir, "plan.json"), path.join(linkedRoot, ".swarmforge", "plan", "plan.json"));
+  assert.equal(new FileSystemTuiIO(linkedRoot).readPlan(), null);
 });

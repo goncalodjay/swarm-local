@@ -20,6 +20,8 @@ const KEY_SEQUENCES: Record<string, Key> = {
   k: "k",
   g: "g",
   G: "G",
+  p: "p",
+  o: "o",
   "?": "?",
 };
 
@@ -75,6 +77,10 @@ export function keyFromParsed(event: ParsedKeyEvent): Key | null {
       return "k";
     case "h":
       return "h";
+    case "p":
+      return "p";
+    case "o":
+      return "o";
     case "g":
       return shift ? "G" : "g";
     case "G":
