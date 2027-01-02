@@ -9,6 +9,7 @@ import subprocess
 
 from swarm_python import history
 from swarm_python import plan as planlib
+from swarm_python import plan_lanes
 from swarm_python import team
 from swarm_python import worktree_ops
 from swarm_python.handoff.format import parse_draft
@@ -88,7 +89,7 @@ def body_text(type_, sender, canonical_commit, note_message, extra_body, task=""
     return text
 
 
-def write_handoff(headers, recipients, canonical_commit, sender, extra_body=""):
+def write_handoff(headers, recipients, canonical_commit, sender, extra_body="", lane_headers=None):
     timestamp_id = now_id_ts()
     created_at = now_iso()
     sequence = next_sequence()
@@ -120,6 +121,7 @@ def write_handoff(headers, recipients, canonical_commit, sender, extra_body=""):
     elif type_ == "note":
         lines.append(f"message: {headers.get('message', '')}")
 
+    lines.extend(f"{name}: {value}" for name, value in (lane_headers or {}).items())
     lines.append(f"created_at: {created_at}")
     lines.append("")
     lines.append(body_text(type_, sender, canonical_commit, headers.get("message", ""), extra_body,
@@ -314,16 +316,14 @@ def apply_feature_transition(sender, headers, recipients, canonical_commit, extr
         return None, extra_body
     plan_dir = planlib.locate_plan_dir()
     team_ = team.current_team()
-    # The security review belongs to the architect, or to the duo's reviewer:
-    # tell it which one the plan asks for on the handoff that reaches it.
-    if team_ == team.DUO:
-        to_security = sender == "specifier" and recipients == ["reviewer"]
-    else:
-        to_security = sender == "reviewer" and recipients == ["architect"]
-    if to_security:
+    lane = team.lane_of(sender) if team_ == team.LANES else None
+    move = planlib.planned_transition(sender, recipients, headers.get("verdict"))
+    to_review = (move == ("coding", "review") if lane else
+                 sender == team.IMPLEMENTER[team.QUAD] and recipients == ["reviewer"])
+    if (lane and to_review) or (sender == "reviewer" and recipients == ["architect"]):
         extra_body = _with_security_audit(plan_dir, task, extra_body)
     metrics = None
-    if sender == team.IMPLEMENTER[team_] and recipients == ["reviewer"] and planlib.exists(plan_dir):
+    if to_review and planlib.exists(plan_dir):
         try:
             metrics = _coder_metrics(plan_dir, task, canonical_commit)
         except Exception as e:  # advisory only: never block the handoff
@@ -336,13 +336,15 @@ def apply_feature_transition(sender, headers, recipients, canonical_commit, extr
         if warning:
             print(f"WARNING: {warning}", file=sys.stderr)
             extra_body = f"{extra_body}\n\n{warning}" if extra_body else warning
+    apply = plan_lanes.apply_transition if lane else planlib.apply_handoff_transition
     try:
-        transition = planlib.apply_handoff_transition(
+        transition = apply(
             plan_dir, sender, recipients, task, headers.get("verdict"), metrics,
             parse_defects(headers["defects"]) if headers.get("defects") else None,
         )
     except (planlib.PlanError, OSError) as e:
-        move = planlib.planned_transition(sender, recipients, headers.get("verdict"))
+        if lane:
+            raise
         target = move[1] if move else "<status>"
         _loud_transition_failure(task, e, f"swarm-kura plan set-status {task} {target} --force")
         return None, extra_body
@@ -387,7 +389,25 @@ def main():
     if not role_known(sender):
         exit_with(1, f"Unknown sender role: {sender}")
 
+    if team.lane_of(sender) is not None:
+        state_dir()
     parsed = parse_draft(draft)
+    if team.lane_of(sender) is not None:
+        has_env = "SWARMFORGE_PLAN_ID" in os.environ or "SWARMFORGE_SLICE" in os.environ
+        current_dir = state_dir() / "inbox" / "in_process"
+        has_current = any(current_dir.rglob("*.handoff"))
+        if has_env or has_current:
+            session_plan = os.environ.get("SWARMFORGE_PLAN_ID") or ""
+            session_slice = os.environ.get("SWARMFORGE_SLICE") or ""
+            try:
+                current_plan = planlib.load(planlib.locate_plan_dir()).get("id") or ""
+            except (planlib.PlanError, OSError):
+                current_plan = ""
+            task = parsed["headers"].get("task", "")
+            if (not session_plan or not session_slice or (current_plan and session_plan != current_plan)
+                    or (parsed["headers"].get("type") == "git_handoff" and task != session_slice)):
+                error_report(draft, ["This lane session belongs to a different plan or slice."])
+                sys.exit(2)
     validation = validate(parsed["headers"], parsed["ordered"], sender)
     all_errors = list(parsed["errors"]) + list(validation["errors"])
 
@@ -427,10 +447,14 @@ def main():
         sys.exit(2)
     body = parsed["body"]
     if snapshot is None:
-        transition, body = apply_feature_transition(
-            sender, parsed["headers"], validation["recipients"],
-            validation["canonical-commit"], body,
-        )
+        try:
+            transition, body = apply_feature_transition(
+                sender, parsed["headers"], validation["recipients"],
+                validation["canonical-commit"], body,
+            )
+        except (planlib.PlanError, OSError) as e:
+            error_report(draft, [str(e)])
+            sys.exit(2)
         snapshot = transition.snapshot if transition else None
     try:
         outbox_file = write_handoff(
@@ -439,6 +463,7 @@ def main():
             validation["canonical-commit"],
             sender,
             body,
+            validation["lane-headers"],
         )
     except BaseException:
         if snapshot is not None:

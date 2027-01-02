@@ -12,7 +12,7 @@ import traceback
 from dataclasses import replace
 
 from swarm_python import agent_state, history
-from swarm_python import plan as planlib
+from swarm_python import team
 from swarm_python.acceptance_sync import sync_acceptance
 from swarm_python.config import claude_config_dir, parse_config
 from swarm_python.handoff.timefmt import now_iso
@@ -26,10 +26,6 @@ from swarm_python.sessions import claude_session_saved
 SCRIPTS_DIR = Path(__file__).resolve().parent.parent.parent
 
 POLL_MS = 1000
-# A sender moves its feature to `review` just before its handoff reaches the
-# outbox: a group is released only once no member has been coding this long.
-GROUP_SETTLE_S = 2
-_quiet_since = {}  # (state_dir, group) -> when no member was first seen coding
 
 _stopping = threading.Event()
 
@@ -172,56 +168,10 @@ def fail_(path, reason, log_file, daemon_dir):
     move_with_collision(path, failed_dir)
 
 
-def group_gate(state_dir, sender_role, headers):
-    """("deliver" | "hold" | "drop", group) for an outbox handoff. The duo's
-    specifier -> reviewer work of a feature group waits until no feature of the
-    group is still being coded."""
-    if (sender_role != "specifier" or headers.get("type") != "git_handoff"
-            or headers.get("to") != "reviewer"):
-        return "deliver", ""
-    plan_dir = state_dir / "plan"
-    try:
-        plan = planlib.load(plan_dir)
-    except (planlib.PlanError, OSError):
-        return "deliver", ""
-    feature = planlib.feature_by_id(plan, headers.get("task", ""))
-    if feature is None:
-        return "deliver", ""
-    members = planlib.group_members(plan, feature)
-    if len(members) < 2:
-        return "deliver", ""
-    group = planlib.group_of(feature)
-    if feature.get("status") == "pending":
-        return "drop", group
-    if any(m.get("status") == "coding" for m in members):
-        _quiet_since.pop((state_dir, group), None)
-        return "hold", group
-    now = time.monotonic()
-    if now - _quiet_since.setdefault((state_dir, group), now) < GROUP_SETTLE_S:
-        return "hold", group
-    return "deliver", group
-
-
-def releasable(state_dir, sender_role, paths):
-    """[(path, gate action, group)] of a role's outbox, held ones left out."""
-    out = []
-    for path in paths:
-        try:
-            action, group = group_gate(state_dir, sender_role, parse_message(path)["headers"])
-        except (OSError, ValueError):
-            action, group = "deliver", ""
-        if action != "hold":
-            out.append((path, action, group))
-    # The next round of the same group waits again.
-    for _path, _action, group in out:
-        _quiet_since.pop((state_dir, group), None)
-    return out
-
-
 def deliver(roles, herdr_session, sender_role, path, log_file, daemon_dir,
             is_running=lambda role: True, on_sent=lambda sender, task: None,
             after_deliver=lambda sender, headers, recipients, body: None,
-            record=lambda sender, headers, recipients, body: None, group=""):
+            record=lambda sender, headers, recipients, body: None):
     """Move one outbox handoff into each recipient's inbox. Running
     recipients get a wake-up in their pane; parked ones are launched by the
     scheduler on its next tick, which finds the mail waiting."""
@@ -251,15 +201,14 @@ def deliver(roles, herdr_session, sender_role, path, log_file, daemon_dir,
             delivered_headers = dict(headers)
             delivered_headers["recipient"] = recipient
             delivered_headers["enqueued_at"] = now_iso()
-            if group:
-                delivered_headers["group"] = group
             target.write_text(
                 render_message(delivered_headers, message["body"]),
                 encoding="utf-8",
             )
         if is_running(recipient):
             notify(herdr_session, role_info["pane-id"])
-    on_sent(sender_role, headers.get("task", ""))
+    if headers.get("from") != "swarmforge" or team.team_of(roles) != team.LANES:
+        on_sent(sender_role, headers.get("task", ""))
     if sender_info:
         sent_dir = (
             Path(sender_info["worktree-path"])
@@ -360,20 +309,11 @@ def poll_once(state_dir, daemon_dir, stop_file, log_file, scheduler=None, plan_f
     for role, role_info in roles.items():
         if should_stop(stop_file):
             break
-        ready = releasable(state_dir, role, outbox_files(role_info))
-        for index, (path, action, group) in enumerate(ready):
+        for path in outbox_files(role_info):
             if should_stop(stop_file):
                 break
-            hooks = dict(delivery_hooks, group=group)
-            # A group is woken for once, when its last handoff is in the inbox.
-            if group and any(later[2] == group for later in ready[index + 1:]):
-                hooks["is_running"] = lambda role: False
             try:
-                if action == "drop":
-                    fail_(path, "the feature was reopened before its group was delivered",
-                          log_file, daemon_dir)
-                    continue
-                deliver(roles, herdr_session, role, path, log_file, daemon_dir, **hooks)
+                deliver(roles, herdr_session, role, path, log_file, daemon_dir, **delivery_hooks)
             except Exception as e:
                 log(log_file, daemon_dir, "error", str(path), str(e))
                 try:

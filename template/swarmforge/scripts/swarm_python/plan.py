@@ -33,16 +33,14 @@ from . import worktree_ops
 
 PLAN_STATUSES = ("draft", "approved", "done")
 FEATURE_STATUSES = ("pending", "coding", "review", "arch", "awaiting_merge", "merged")
-# A feature in one of these statuses is between "handed to the coder" and
-# "merged"; at most one GROUP of features may be in this state at any time (a
-# feature without a `group` is a group of one; only the duo runs siblings at once).
+# Estados entre el inicio y el merge; los carriles tienen sus propias reglas.
 IN_PROGRESS = ("coding", "review", "arch", "awaiting_merge")
 
 # Legal feature status moves. The swarm drives most of them from handoffs;
 # the human CLI (`swarm-kura plan set-status`) is checked against the same table.
 # `pending` is reachable from `coding` only as a manual/rollback reset;
 # `awaiting_merge -> coding` is the human sending a reviewed feature back.
-# `review -> awaiting_merge` is the duo: its reviewer closes the feature.
+# `review -> awaiting_merge` closes a lane review without an architect.
 TRANSITIONS = {
     "pending": frozenset({"coding"}),
     "coding": frozenset({"review", "pending"}),
@@ -53,7 +51,7 @@ TRANSITIONS = {
 }
 # Fields the swarm writes at runtime; they never count as plan content.
 RUNTIME_FEATURE_FIELDS = (
-    "status", "review_rounds", "escalated", "metrics", "base_commit",
+    "status", "review_rounds", "escalated", "metrics", "base_commit", "lane",
     # Publish / merge lifecycle (written by plan_flow, never by the specifier).
     "final_commit", "pr_url", "published_at", "merge_commit", "synced_at", "report",
     "pr_closed_at", "pub_branch", "merge_source", "defer_noted_at", "worktree", "defects",
@@ -65,7 +63,10 @@ STRING_RUNTIME_FIELDS = (
 )
 # Plan-level delivery settings. They decide HOW finished work is delivered, not
 # WHAT is built, so editing them never invalidates the approval (see content_hash).
-DELIVERY_PLAN_FIELDS = ("base_branch", "auto_publish", "auto_next", "flow_version", "language")
+DELIVERY_PLAN_FIELDS = (
+    "base_branch", "target_branch", "depends_on_plan",
+    "auto_publish", "auto_next", "flow_version", "language",
+)
 # Version of the delivery flow that has processed this plan (see migrate_flow).
 FLOW_VERSION = 1
 BASE_BRANCH_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/-]{0,99}")
@@ -533,9 +534,8 @@ def has_groups(plan):
 
 
 def known_team(plan_dir, configured=False):
-    """team.DUO / team.QUAD of the project owning the plan, or None when it
-    cannot be told. roles.tsv is the running team; `configured` asks
-    swarmforge.conf first (validation, when the swarm may be stopped)."""
+    """The configured team of the project owning the plan, or None.
+    roles.tsv is the running team; `configured` asks swarmforge.conf first."""
     root = _project_root(plan_dir)
     sources = [
         lambda: list(worktree_ops.roles_from_tsv(root / ".swarmforge" / "roles.tsv")),
@@ -550,9 +550,17 @@ def known_team(plan_dir, configured=False):
     return None
 
 
+def is_lanes_plan(plan_dir, plan=None):
+    """True for a lane-team plan, including a standalone plan with lane refs."""
+    if known_team(plan_dir, configured=True) == team.LANES:
+        return True
+    value = plan if isinstance(plan, dict) else load(plan_dir)
+    return "target_branch" in value or "depends_on_plan" in value
+
+
 def blocking_features(plan, feature, parallel):
     """Ids of the features in progress that keep `feature` from being in
-    progress too. `parallel` (the duo) lets the siblings of its group through."""
+    progress too. `parallel=True` lets the siblings of its group through."""
     group = group_of(feature)
     return [f.get("id") for f in in_progress_features(plan)
             if f.get("id") != feature.get("id") and not (parallel and group and group_of(f) == group)]
@@ -660,6 +668,8 @@ def validate(plan, plan_dir, interview=True):
             errors.append(f"Plan is missing field '{field}'.")
     if plan.get("status") not in PLAN_STATUSES and "status" in plan:
         errors.append(f"Plan status must be one of {', '.join(PLAN_STATUSES)}; got '{plan.get('status')}'.")
+    if "id" in plan and (not isinstance(plan.get("id"), str) or not ID_RE.fullmatch(plan["id"])):
+        errors.append("Plan field 'id' must be a slug of lowercase letters, digits and hyphens (max 80 characters).")
     for flag in ("auto_publish", "auto_next"):
         if flag in plan and not isinstance(plan[flag], bool):
             errors.append(f"Plan field '{flag}' must be true or false.")
@@ -670,6 +680,23 @@ def validate(plan, plan_dir, interview=True):
         errors.append(
             "Plan field 'base_branch' is not a safe branch name (no 'swarm/' prefix, '..', "
             "whitespace, leading '-' or unusual characters).")
+    if "target_branch" in plan and not (
+            isinstance(plan["target_branch"], str) and plan["target_branch"].strip()):
+        errors.append("Plan field 'target_branch' must be a non-empty string.")
+    elif isinstance(plan.get("target_branch"), str) and not valid_base_branch(plan["target_branch"].strip()):
+        errors.append("Plan field 'target_branch' is not a safe branch name.")
+    if "depends_on_plan" in plan:
+        dependency = plan["depends_on_plan"]
+        if not isinstance(dependency, str) or not ID_RE.fullmatch(dependency):
+            errors.append("Plan field 'depends_on_plan' must be a prior plan slug.")
+        elif dependency == plan.get("id"):
+            errors.append("Plan field 'depends_on_plan' must name a different, prior plan.")
+    if is_lanes_plan(plan_dir, plan) and plan.get("status") == "approved":
+        expected_base = f"feature/{plan.get('id', '')}"
+        if plan.get("base_branch") != expected_base:
+            errors.append(f"Lane plan field 'base_branch' must be '{expected_base}'.")
+        if not plan.get("target_branch"):
+            errors.append("Lane plan field 'target_branch' is required after approval.")
     if "language" in plan and not (
             isinstance(plan["language"], str) and re.fullmatch(r"[A-Za-z]{2,3}([-_][A-Za-z0-9]{2,8})?", plan["language"])):
         errors.append("Plan field 'language' must be a language code such as 'es' or 'en'.")
@@ -708,6 +735,11 @@ def validate(plan, plan_dir, interview=True):
                 errors.append(f"Duplicate feature id '{fid}'.")
             else:
                 seen.add(fid)
+        if "lane" in f and (
+            isinstance(f["lane"], bool) or not isinstance(f["lane"], int)
+            or not 1 <= f["lane"] <= team.MAX_LANES
+        ):
+            errors.append(f"Feature {label} field 'lane' must be an integer from 1 to {team.MAX_LANES}.")
         if "review_rounds" in f and (
             isinstance(f["review_rounds"], bool) or not isinstance(f["review_rounds"], int)
             or f["review_rounds"] < 0
@@ -726,6 +758,8 @@ def validate(plan, plan_dir, interview=True):
                 f"Feature {label} has invalid status '{f['status']}'; "
                 f"allowed: {', '.join(FEATURE_STATUSES)}."
             )
+        elif f.get("status") == "arch" and is_lanes_plan(plan_dir, plan):
+            errors.append(f"Feature {label} cannot use quad status 'arch' in a lane plan.")
         if "acceptance" in f:
             acc = f["acceptance"]
             if (not isinstance(acc, list) or not acc
@@ -784,12 +818,14 @@ def validate(plan, plan_dir, interview=True):
     elif interview:
         errors.extend(order_errors(features))
     errors.extend(group_errors(features))
+    if is_lanes_plan(plan_dir, plan) and any("group" in f for f in features if isinstance(f, dict)):
+        errors.append("Lane plans do not use 'group'; use dependencies and non-overlapping allowed_paths.")
     if interview and known_team(plan_dir, configured=True) == team.QUAD:
         parallel = sorted({group_of(u[0]) for u in group_units({"features": features}) if len(u) > 1})
         if parallel:
             errors.append(
-                f"Group(s) {', '.join(parallel)} have 2 or more features: only the two-agent team "
-                "builds features in parallel. Remove 'group' from the plan for this team.")
+                f"Group(s) {', '.join(parallel)} have 2 or more features: use dependencies and "
+                "non-overlapping allowed_paths with the lane team instead.")
 
     general = plan.get("general_file")
     if isinstance(general, str) and general:
@@ -1114,7 +1150,7 @@ def coder_context(task, plan_dir=None, role=None):
     one-line note says so instead of silently printing nothing. Never raises:
     a broken plan must not stop the coder from reading its handoff."""
     role = os.environ.get("SWARMFORGE_ROLE") if role is None else role
-    if role != "coder" or not task:
+    if team.role_type(role) != "coder" or not task:
         return ""
     looks_like_feature = bool(ID_RE.fullmatch(task))
     shown = plan_dir
@@ -1198,15 +1234,21 @@ def record_approval(plan_dir, now_iso=""):
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
         tmp = path.with_name(f"{path.name}.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp")
-        base = load(plan_dir).get("base_branch")
+        plan = load(plan_dir)
+        base = plan.get("base_branch")
         base = base.strip() if isinstance(base, str) and valid_base_branch(base.strip()) else ""
-        tmp.write_text(json.dumps({
+        record = {
             "sha256": content_hash(plan_dir), "approved_at": now_iso,
             "plan_dir": str(Path(plan_dir).resolve()),
-            # Delivery targets pinned at approval: the flow refuses to push or
-            # open PRs if plan.json or the remote no longer match them.
             "base_branch": base, "origin_url": git_origin_url(_project_root(plan_dir)),
-        }, indent=2) + "\n", encoding="utf-8")
+        }
+        if is_lanes_plan(plan_dir, plan):
+            record.update({
+                "target_branch": plan.get("target_branch") or "",
+                "depends_on_plan": plan.get("depends_on_plan") or "",
+                "plan_id": plan.get("id") or "",
+            })
+        tmp.write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
         os.replace(tmp, path)
     except OSError as e:
         raise PlanError(f"Could not record the approval at {path}: {e}")
@@ -1221,7 +1263,11 @@ def approval_pins(plan_dir):
         return None
     if not isinstance(data, dict) or "base_branch" not in data or "origin_url" not in data:
         return None
-    return {"base_branch": data.get("base_branch") or "", "origin_url": data.get("origin_url") or ""}
+    pins = {"base_branch": data.get("base_branch") or "", "origin_url": data.get("origin_url") or ""}
+    for name in ("target_branch", "depends_on_plan", "plan_id"):
+        if name in data:
+            pins[name] = data.get(name) or ""
+    return pins
 
 
 def pin_current_targets(plan_dir):
@@ -1237,6 +1283,11 @@ def pin_current_targets(plan_dir):
         base = base.strip() if isinstance(base, str) and valid_base_branch(base.strip()) else ""
         data["base_branch"] = base
         data["origin_url"] = git_origin_url(_project_root(plan_dir))
+        plan = load(plan_dir)
+        if is_lanes_plan(plan_dir, plan):
+            data["target_branch"] = plan.get("target_branch") or ""
+            data["depends_on_plan"] = plan.get("depends_on_plan") or ""
+            data["plan_id"] = plan.get("id") or ""
         tmp = path.with_name(f"{path.name}.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp")
         tmp.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
         os.replace(tmp, path)
@@ -1282,10 +1333,22 @@ def approval_errors(plan_dir):
 
 # --- mutations ------------------------------------------------------------
 
-def _check_transition(plan, feature, target, parallel=False):
+def _check_transition(plan, feature, target, parallel=False, lanes=False):
     current = feature.get("status")
     if target not in TRANSITIONS.get(current, frozenset()):
         raise TransitionError(feature.get("id"), current, target, "not an allowed move")
+    if lanes and target in ("coding", "review"):
+        from . import plan_lanes
+        lane = feature.get("lane")
+        if team.lane_of(f"coder-{lane}") is None:
+            raise TransitionError(
+                feature.get("id"), current, target,
+                "a numeric lane is required; use plan_lanes.assign_feature",
+            )
+        errors = plan_lanes.occupancy_errors(plan, feature, lane)
+        if errors:
+            raise TransitionError(feature.get("id"), current, target, errors[0])
+        return
     if target in IN_PROGRESS:
         busy = blocking_features(plan, feature, parallel)
         if busy:
@@ -1304,6 +1367,7 @@ def reset_runtime_counters(feature):
     # A reopened (or freshly reserved) feature has no PR, final commit or sync yet.
     for name in STRING_RUNTIME_FIELDS:
         feature.pop(name, None)
+    feature.pop("lane", None)
 
 
 def _set_status_unlocked(plan_dir, feature_id, status, force=False):
@@ -1314,14 +1378,17 @@ def _set_status_unlocked(plan_dir, feature_id, status, force=False):
     if feature is None:
         raise PlanError(f"Unknown feature '{feature_id}'.")
     if not force:
-        _check_transition(plan, feature, status, known_team(plan_dir) == team.DUO)
+        _check_transition(plan, feature, status, lanes=known_team(plan_dir) == team.LANES)
     if feature.get("status") == "awaiting_merge" and status == "coding":
         # The human reopened a finished feature: a fresh review cycle starts.
         # (arch -> coding is architect rework and keeps the lifetime counter.)
         wave = feature.get("worktree")
+        lane = feature.get("lane")
         reset_runtime_counters(feature)
         if wave:
             feature["worktree"] = wave
+        if lane is not None:
+            feature["lane"] = lane
     feature["status"] = status
     save(plan_dir, plan)
     return plan
@@ -1404,7 +1471,7 @@ def reopen_feature(plan_dir, feature_id):
         feature = feature_by_id(plan, feature_id)
         if feature is None:
             raise PlanError(f"Unknown feature '{feature_id}'.")
-        busy = blocking_features(plan, feature, known_team(plan_dir) == team.DUO)
+        busy = [] if known_team(plan_dir) == team.LANES else blocking_features(plan, feature, False)
         if busy:
             raise PlanError(
                 f"Feature '{busy[0]}' is still in progress and features are sequential, "
@@ -1422,6 +1489,17 @@ def planned_transition(sender, recipients, verdict=None):
     if len(recipients) != 1:
         return None
     to = recipients[0]
+    sender_lane = team.lane_of(sender)
+    if sender_lane is not None:
+        if team.role_type(sender) == "coder" and to == f"reviewer-{sender_lane}":
+            return "coding", "review"
+        if team.role_type(sender) == "reviewer" and to == f"coder-{sender_lane}" and verdict == "fail":
+            return "review", "coding"
+        if team.role_type(sender) == "reviewer" and to == "specifier" and verdict == "pass":
+            return "review", "awaiting_merge"
+        return None
+    if team.lane_of(to) is not None:
+        return None
     if sender == "coder" and to == "reviewer":
         return "coding", "review"
     if sender == "reviewer" and to == "coder" and verdict == "fail":
@@ -1432,14 +1510,6 @@ def planned_transition(sender, recipients, verdict=None):
         return "arch", "awaiting_merge"
     if sender == "architect" and to == "coder":
         return "arch", "coding"
-    # Duo (team.py): the specifier implements, the reviewer closes. These
-    # pairs are not legal routes of the four-role team, so they never collide.
-    if sender == "specifier" and to == "reviewer":
-        return "coding", "review"
-    if sender == "reviewer" and to == "specifier" and verdict == "fail":
-        return "review", "coding"
-    if sender == "reviewer" and to == "specifier" and verdict == "pass":
-        return "review", "awaiting_merge"
     return None
 
 
@@ -1454,47 +1524,57 @@ class HandoffTransition:
 
 def apply_handoff_transition(plan_dir, sender, recipients, task, verdict=None, metrics=None,
                              defects=None):
-    """Move the feature named by `task` for a validated handoff, under the plan
-    lock. Returns None when the task is not a feature of the active plan
-    (legacy work: no transition, no rejection). A feature whose status is not
-    the expected source is left alone and `skipped` explains why: a drifted
-    status must not deadlock the swarm; the human fixes it with set-status.
-    """
-    move = planned_transition(sender, recipients, verdict)
-    if move is None or not task or not exists(plan_dir):
+    """Apply a validated handoff under the plan lock, with a rollback snapshot."""
+    if not task or not exists(plan_dir):
         return None
     with plan_lock(plan_dir):
-        plan = load(plan_dir)
-        feature = feature_by_id(plan, task)
-        if feature is None:
-            return None
-        src, dst = move
-        if feature.get("status") != src:
-            return HandoffTransition(skipped=(
-                f"feature '{task}' is '{feature.get('status')}', expected '{src}'; "
-                f"status left unchanged"
-            ))
-        snapshot = copy.deepcopy(feature)
-        escalated = False
-        if sender == "reviewer" and verdict == "fail":
-            if dst == "arch":
-                escalated = True
-                feature["escalated"] = True
-            else:
-                feature["review_rounds"] = _safe_rounds(feature) + 1
-        if dst == "review":
-            # Stale metrics must not outlive a skipped computation.
-            if metrics is not None:
-                feature["metrics"] = metrics
-            else:
-                feature.pop("metrics", None)
-        if sender == "reviewer" and defects:
-            total = dict(feature.get("defects") or {})
-            for kind, count in defects.items():
-                total[kind] = total.get(kind, 0) + count
-            feature["defects"] = total
-        feature["status"] = dst
-        save(plan_dir, plan)
+        return _apply_handoff_transition_unlocked(
+            plan_dir, sender, recipients, task, verdict, metrics, defects
+        )
+
+
+def _apply_handoff_transition_unlocked(plan_dir, sender, recipients, task, verdict=None,
+                                       metrics=None, defects=None, plan=None):
+    """Apply a handoff while the caller holds the plan lock."""
+    move = planned_transition(sender, recipients, verdict)
+    if move is None or not task:
+        return None
+    plan = load(plan_dir) if plan is None else plan
+    feature = feature_by_id(plan, task)
+    if feature is None:
+        return None
+    sender_lane = team.lane_of(sender)
+    if sender_lane is not None and feature.get("lane") != sender_lane:
+        return HandoffTransition(skipped=(
+            f"feature '{task}' belongs to lane {feature.get('lane')}, not lane {sender_lane}; "
+            "status left unchanged"
+        ))
+    src, dst = move
+    if feature.get("status") != src:
+        return HandoffTransition(skipped=(
+            f"feature '{task}' is '{feature.get('status')}', expected '{src}'; "
+            f"status left unchanged"
+        ))
+    snapshot = copy.deepcopy(feature)
+    escalated = False
+    if team.role_type(sender) == "reviewer" and verdict == "fail":
+        if dst == "arch":
+            escalated = True
+            feature["escalated"] = True
+        else:
+            feature["review_rounds"] = _safe_rounds(feature) + 1
+    if dst == "review":
+        if metrics is not None:
+            feature["metrics"] = metrics
+        else:
+            feature.pop("metrics", None)
+    if team.role_type(sender) == "reviewer" and defects:
+        total = dict(feature.get("defects") or {})
+        for kind, count in defects.items():
+            total[kind] = total.get(kind, 0) + count
+        feature["defects"] = total
+    feature["status"] = dst
+    save(plan_dir, plan)
     return HandoffTransition(snapshot=snapshot, escalated=escalated)
 
 
@@ -1557,33 +1637,6 @@ def full_audit_errors(plan_dir, task):
         f"{', '.join(missing)} not found in {audit[1]}. Run all six phases of the "
         f"security-audit skill with that output directory before completing the feature."
     ]
-
-
-def duo_review_errors(plan_dir, task):
-    """Duo: the specifier's handoff to the reviewer must carry a feature it
-    started (`swarm-kura plan start`). A task that is not a plan feature is
-    legacy work and passes, as it does in the four-role team."""
-    if not task or not exists(plan_dir):
-        return []
-    try:
-        feature = feature_by_id(load(plan_dir), task)
-    except PlanError as e:
-        return [str(e)]
-    if feature is None:
-        return []
-    status = feature.get("status")
-    if status == "pending":
-        return [
-            f"Feature '{task}' was never started: run `swarm-kura plan start {task}` before you "
-            "implement it (it puts your worktree on the base and records it), then commit and "
-            "hand it off again."
-        ]
-    if status != "coding":
-        return [
-            f"Feature '{task}' is '{status}', not 'coding': only a feature you are implementing "
-            "(or reworking after a failed review) goes to the reviewer."
-        ]
-    return []
 
 
 def note_to_coder_errors(plan_dir):
@@ -1909,18 +1962,24 @@ def approve(plan_dir, now_iso):
         plan = load(plan_dir)
         plan["status"] = "approved"
         plan["approved_at"] = now_iso
-        # Where the finished features' PRs will point: the branch the human is
-        # working on right now. A value the human wrote into plan.json wins.
+        lanes = is_lanes_plan(plan_dir, plan)
         existing = plan.get("base_branch")
-        if not (isinstance(existing, str) and existing.strip()):
+        if lanes:
+            expected_base = f"feature/{plan.get('id', '')}"
+            if isinstance(existing, str) and existing.strip() and existing.strip() != expected_base:
+                raise PlanError(f"Lane plan base_branch must be '{expected_base}'.")
+            plan["base_branch"] = expected_base
+            target = plan.get("target_branch")
+            if not (isinstance(target, str) and target.strip()):
+                plan["target_branch"] = detect_base_branch(_project_root(plan_dir)) or "master"
+        elif not (isinstance(existing, str) and existing.strip()):
             detected = detect_base_branch(_project_root(plan_dir))
             if detected:
                 plan["base_branch"] = detected
-        chosen = plan.get("base_branch")
-        if isinstance(chosen, str) and chosen.strip() and not valid_base_branch(chosen.strip()):
-            raise PlanError(
-                f"base_branch '{chosen}' is not a safe branch name "
-                "(no 'swarm/' prefix, '..', whitespace or leading '-').")
+        for field in ("base_branch", "target_branch"):
+            chosen = plan.get(field)
+            if isinstance(chosen, str) and chosen.strip() and not valid_base_branch(chosen.strip()):
+                raise PlanError(f"{field} '{chosen}' is not a safe branch name.")
         migrate_flow(plan)
         for f in _features(plan):
             # Runtime state is written only by the swarm; never let a
@@ -1975,7 +2034,7 @@ def check_specifier_to_coder(plan_dir, task, parallel=None):
     if unmerged:
         errors.append(f"Feature '{task}' depends on features that are not merged yet: {', '.join(unmerged)}.")
     if parallel is None:
-        parallel = known_team(plan_dir) == team.DUO
+        parallel = False
     busy = blocking_features(plan, feature, parallel)
     if busy:
         errors.append(

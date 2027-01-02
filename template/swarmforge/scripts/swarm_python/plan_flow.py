@@ -1,10 +1,7 @@
 """Publish, merge detection, sync and next-feature dispatch for plan features.
 
-Features are built one GROUP at a time (a feature without a group is a group
-of one); the duo builds the features of a group in parallel, each in its own
-wave worktree. After the closing role (the architect, or
-the reviewer of the duo, see team.py) reports a feature complete, CODE (never
-an LLM) does the delivery:
+Quad delivery is serial. Lane delivery uses distinct wave worktrees and
+opens slice PRs against a general feature branch. The daemon owns delivery:
 
   1. publish      push the closing commit to `swarm/<plan>/<feature>` and
                   open a PR into the base branch (`awaiting_merge` = PR open)
@@ -13,12 +10,11 @@ an LLM) does the delivery:
   3. sync         fast-forward the master checkout and reset the idle role
                   worktrees to the new base, never touching uncommitted work
   4. dispatch     reserve the next ready feature through the normal gate and
-                  queue the specifier -> coder handoff (the duo: a note telling
-                  the specifier the feature started on the new base)
+                  queue the assignment to the coder
 
 Safety rules that hold everywhere in this module:
-  * the swarm never merges a PR and never pushes to the base branch;
-  * pushes are never forced and only target `refs/heads/swarm/...`;
+  * the swarm never merges a PR or pushes to the target branch;
+  * pushes target `swarm/...`, except for create-only lane base initialization;
   * a worktree is reset only when it is provably idle and clean (no unfinished
     git operation, right branch, empty inbox/outbox, nothing untracked or
     colliding); local commits that would be orphaned get a backup ref first;
@@ -47,7 +43,8 @@ import uuid
 from collections import namedtuple
 from pathlib import Path
 
-from . import git_guard
+from . import git_guard, plan_lanes
+from .lane_delivery import LaneDelivery
 from . import plan as planlib
 from . import team
 from . import worktree_ops
@@ -272,6 +269,7 @@ class PlanFlow:
         self._queue = None
         self._worker = None
         self._worker_lock = threading.Lock()
+        self.lanes = LaneDelivery(self)
 
     # -- logging --
 
@@ -383,12 +381,14 @@ class PlanFlow:
 
     def on_delivered(self, roles, sender, headers, recipients, body=""):
         """Daemon hook, called after a handoff was delivered. Acts only on the
-        completion handoff of a plan feature (architect -> specifier, or the
-        duo's reviewer -> specifier with verdict pass). Never raises and, in the
-        daemon, returns immediately (the work runs on the worker)."""
+        quad architect's completion handoff. Lane delivery reads sent handoffs
+        during its poll. Never raises or blocks the daemon."""
         try:
+            team_ = team.team_of(roles)
+            if team_ == team.LANES:
+                return  # Lane completions are recovered from the daemon's sent queue.
             if not is_completion(sender, recipients, headers.get("type"),
-                                 headers.get("verdict"), team.team_of(roles)):
+                                 headers.get("verdict"), team_):
                 return
             if not headers.get("task"):
                 return
@@ -416,7 +416,7 @@ class PlanFlow:
             if not final:
                 self._log("publish-skipped", task, "handoff commit does not resolve")
                 return
-            planlib.update_feature(self.plan_dir, task, final_commit=final, report=extract_report(body) or None)
+            self._record_final(task, final, body)
             if plan.get("auto_publish", True) is False:
                 self._log("publish-skipped", task, "auto_publish is false")
                 return
@@ -426,6 +426,9 @@ class PlanFlow:
         except Exception as e:  # noqa: BLE001
             self._log("publish-error", repr(e))
             self._notify_publish_failure(roles, task, f"unexpected error: {e!r}")
+
+    def _record_final(self, task, commit, body):
+        planlib.update_feature(self.plan_dir, task, final_commit=commit, report=extract_report(body) or None)
 
     def _resolve_handoff_commit(self, roles, short, sender=""):
         """Full hash of the handoff's commit. An abbreviation that git reports as
@@ -442,10 +445,6 @@ class PlanFlow:
         tip = self._resolve(f"refs/heads/swarmforge-{name}")
         if tip and tip.startswith(short):
             return tip
-        for wave in planlib.WAVE_NAMES:
-            tip = self._resolve(f"refs/heads/swarmforge-{wave}")
-            if tip and tip.startswith(short):
-                return tip
         return ""
 
     def _closer_branch(self, feature, roles=None):
@@ -453,7 +452,7 @@ class PlanFlow:
         if roles is None:
             roles = roles_from_tsv(self.root / ".swarmforge" / "roles.tsv")
         wave = (feature or {}).get("worktree")
-        closer = team.CLOSER[team.team_of(roles)]
+        closer = team.CLOSER.get(team.team_of(roles), "")
         name = wave or (roles.get(closer) or {}).get("worktree-name") or closer
         return f"swarmforge-{name}"
 
@@ -461,11 +460,23 @@ class PlanFlow:
         """Push the feature's final commit to its own branch and open a PR.
         Returns PublishResult; never raises for git/gh problems."""
         try:
+            plan = planlib.load(self.plan_dir)
+            if planlib.is_lanes_plan(self.plan_dir, plan):
+                with self._lane_lock():
+                    plan = planlib.load(self.plan_dir)
+                    base, error = self.lanes.targets(plan)
+                    if error:
+                        return PublishResult(False, f"Refusing to publish: {error}.", "")
+                    self.lanes.existing_tip(plan, base)
+                    return self._publish(feature_id, lanes=True)
             return self._publish(feature_id)
-        except planlib.PlanError as e:
+        except (planlib.PlanError, OSError, ValueError, KeyError) as e:
             return PublishResult(False, str(e), "")
 
-    def _publish(self, feature_id):
+    def _lane_lock(self):
+        return planlib.plan_lock(self.plan_dir.parent, "lane-delivery.lock", stale=FLOW_LOCK_STALE_S)
+
+    def _publish(self, feature_id, lanes=False):
         plan = planlib.load(self.plan_dir)
         feature = planlib.feature_by_id(plan, feature_id)
         if feature is None:
@@ -477,6 +488,8 @@ class PlanFlow:
         if feature.get("pr_url") and not republish:
             return PublishResult(True, f"Already published: {feature['pr_url']}", feature["pr_url"])
         final = self._resolve(feature.get("final_commit") or "")
+        if not final and lanes:
+            return PublishResult(False, "The slice has no delivered reviewer pass commit.", "")
         if not final:
             # The completion handoff was never seen: fall back to the closing role's branch tip.
             fallback = self._closer_branch(feature)
@@ -485,7 +498,7 @@ class PlanFlow:
                 return PublishResult(False, "The feature has no usable final commit recorded.", "")
             planlib.update_feature(self.plan_dir, feature_id, final_commit=final)
             self._log("publish-fallback", feature_id, f"using the {fallback} tip {final[:10]}")
-        base, err = self._targets(plan)
+        base, err = self.lanes.targets(plan) if lanes else self._targets(plan)
         if err:
             return PublishResult(False, f"Refusing to publish: {err}.", "")
         if not self._has_origin():
@@ -527,14 +540,21 @@ class PlanFlow:
                 recorded_base, final, feature.get("allowed_paths") or [], cwd=self.root)
         metrics = metrics or feature.get("metrics")
         body = redact(build_pr_body(plan, feature, metrics, previous_url), [self.root])
-        url = self._open_pr(plan, feature, base, branch, final, body)
+        url = self._open_pr(plan, feature, base, branch, final, body, verify=lanes)
         if not url:
             return PublishResult(
                 False, f"The commit was pushed to '{branch}' but gh pr create failed: "
                        f"{self._last_gh_error or 'no PR url returned'}", "")
-        planlib.update_feature(self.plan_dir, feature_id, pr_url=url, published_at=now_iso(),
-                               pub_branch=branch, pr_closed_at=None,
-                               **({"metrics": metrics} if metrics else {}))
+        metadata = {"pub_branch": branch, "pr_closed_at": None}
+        if metrics:
+            metadata["metrics"] = metrics
+        if lanes:
+            if republish:
+                metadata["pr_url"] = None
+            planlib.update_feature(self.plan_dir, feature_id, **metadata)
+            plan_lanes.mark_pr_open(self.plan_dir, feature_id, url, final, now_iso())
+        else:
+            planlib.update_feature(self.plan_dir, feature_id, pr_url=url, published_at=now_iso(), **metadata)
         self._log("published", feature_id, url)
         return PublishResult(True, f"Published {feature_id}: {url}", url)
 
@@ -548,16 +568,24 @@ class PlanFlow:
             return []
         return git_guard.swarm_paths_in(diff.out.splitlines(), Path(self.root))
 
-    def _open_pr(self, plan, feature, base, branch, final, body):
-        """Create the PR (body through a temp file) or reuse an OPEN one that
-        points at exactly this commit. Returns the URL or ''."""
+    def _open_general_pr(self, plan, branch, target, commit):
+        slices = [f"- {f['id']}: {f.get('pr_url', '')}" for f in planlib._features(plan)]
+        body = redact("\n".join(slices) + "\n", [self.root])
+        return self._create_pr(plan["title"], target, branch, commit, body, verify=True)
+
+    def _open_pr(self, plan, feature, base, branch, final, body, verify=False):
+        return self._create_pr(pr_title(plan, feature), base, branch, final, body, verify=verify)
+
+    def _create_pr(self, title, base, branch, final, body, verify=False):
+        """Create the PR (body through a temp file) or reuse one that points at
+        exactly this commit. Verified lane PRs may already be merged. Returns the URL or ''."""
         fd, tmp_name = tempfile.mkstemp(prefix="swarm-pr-", suffix=".md")
         try:
             with os.fdopen(fd, "w", encoding="utf-8") as f:
                 f.write(body)
             created = self.gh(
                 ["pr", "create", "--base", base, "--head", branch,
-                 "--title", pr_title(plan, feature), "--body-file", tmp_name],
+                 "--title", title, "--body-file", tmp_name],
                 cwd=self.root, timeout=self.t_gh)
         finally:
             try:
@@ -568,18 +596,21 @@ class PlanFlow:
         if created.rc == 0:
             url = next((ln.strip() for ln in reversed(created.out.splitlines())
                         if ln.strip().startswith("http")), "")
-            if url:
+            if url and not verify:
                 return url
-        # The PR may already exist for this branch (a retry). Reuse it only when
-        # it is open and is exactly this commit on this base; an old merged or
-        # closed PR of the same branch name must never be adopted.
+        # Verifica el PR de carril recién creado o recupera un PR abierto del mismo commit.
         viewed = self.gh(["pr", "view", branch, "--json", f"url,{PR_FIELDS}"],
                          cwd=self.root, timeout=self.t_gh)
         if viewed.rc == 0:
             data = self._json(viewed.out)
-            if (isinstance(data, dict) and data.get("state") == "OPEN"
+            states = ("OPEN", "MERGED") if verify else ("OPEN",)
+            if (isinstance(data, dict) and data.get("state") in states
                     and self._pr_matches(data, base, branch, final)):
                 return str(data.get("url") or "")
+            if verify:
+                self._last_gh_error = "the open PR does not match the expected base, head and commit"
+        elif verify:
+            self._last_gh_error = viewed.err or "could not verify the open PR"
         return ""
 
     @staticmethod
@@ -647,6 +678,9 @@ class PlanFlow:
         try:
             if not planlib.exists(self.plan_dir):
                 return actions
+            if team.team_of(roles) == team.LANES:
+                with self._lane_lock():
+                    return self.lanes.poll(roles, planlib.load(self.plan_dir)) if planlib.exists(self.plan_dir) else []
             plan = self._load_migrated()
             feats = planlib._features(plan)
             awaiting = [f for f in feats if f.get("status") == "awaiting_merge" and not f.get("pr_closed_at")]
@@ -748,8 +782,9 @@ class PlanFlow:
             f"({feature.get('pr_url') or 'no url recorded'}) and, if it really was merged, run "
             f"`swarm-kura plan set-status {fid} merged`.")
 
-    def _on_closed(self, roles, feature):
+    def _on_closed(self, roles, feature, lanes=False):
         fid = feature["id"]
+        reopen = f"rebase {fid}" if lanes else f"set-status {fid} coding"
         planlib.update_feature(self.plan_dir, fid, pr_closed_at=now_iso())
         self._log("pr-closed", fid, feature.get("pr_url", ""))
         self._note_once(
@@ -758,7 +793,7 @@ class PlanFlow:
             f"The PR of feature '{fid}' ({feature.get('pr_url', 'no url')}) was closed without being "
             f"merged. SwarmForge stopped polling this feature. Tell the user: to publish it again "
             f"they run `swarm-kura plan publish {fid}` (a fresh branch is used), or they send the feature "
-            f"back with `swarm-kura plan set-status {fid} coding`.")
+            f"back with `swarm-kura plan {reopen}`.")
 
     # -- 3. sync -------------------------------------------------------------------
 
@@ -927,11 +962,7 @@ class PlanFlow:
         if failed:
             self._defer(roles, feature, "; ".join(failed))
             return []
-        # The implementer (the coder, or the duo's specifier) builds the next
-        # feature: without the merged base under it the work would stack on
-        # commits the base branch does not contain, and the PR would be refused
-        # at publish time. So it blocks the dispatch; the other roles do not
-        # (they are retried on a later poll).
+        # El despacho espera al coder; los demás roles se reintentan luego.
         implementer = team.IMPLEMENTER[team.team_of(roles)]
         coder_blocked = next(
             (f"{role} ({path}): {why}" for role, name, path, why in blocked if role == implementer), "")
@@ -1075,6 +1106,7 @@ class PlanFlow:
         (the human asked for it); the other roles are only moved when they are
         idle and clean, and the ones that could not be moved are named.
 
+        Lanes defer worktree preparation to the next daemon assignment.
         Returns (ok, message)."""
         try:
             plan = planlib.load(self.plan_dir)
@@ -1083,6 +1115,18 @@ class PlanFlow:
         feature = planlib.feature_by_id(plan, feature_id)
         if feature is None:
             return False, f"Unknown feature '{feature_id}'."
+        if planlib.is_lanes_plan(self.plan_dir, plan):
+            if roles is None:
+                roles = roles_from_tsv(self.root / ".swarmforge" / "roles.tsv")
+            try:
+                with self._lane_lock():
+                    plan = planlib.load(self.plan_dir)
+                    feature = planlib.feature_by_id(plan, feature_id)
+                    if feature is None:
+                        return False, f"Unknown feature '{feature_id}'."
+                    return self.lanes.reopen(plan, feature, roles)
+            except (planlib.PlanError, OSError, ValueError, KeyError) as e:
+                return False, str(e)
         base, err = self._targets(plan)
         if err:
             return False, err
@@ -1138,118 +1182,12 @@ class PlanFlow:
                 f" Its old pull request ({feature['pr_url']}) still points at the previous "
                 f"attempt: close it before handing the feature over again. "
             )
-        if implementer == "coder":
-            message += "Hand it to the coder again (the specifier does it through the normal handoff)."
-        else:
-            message += f"Start it again with `swarm-kura plan start {feature_id}`."
+        message += "Hand it to the coder again (the specifier does it through the normal handoff)."
         try:
             self._send_note(roles, f"Feature {feature_id} reopened."[:80], message)
         except Exception as e:  # noqa: BLE001 - the reopen itself succeeded
             self._log("notify-error", repr(e))
         return True, message
-
-    def start_feature(self, feature_id, roles=None):
-        """Duo: the specifier starts the feature it is about to implement.
-
-        Same gate as the four-role specifier -> coder handoff (approved plan,
-        dependencies merged, nothing else in progress), after a fetch so the
-        base is the tip of the remote base branch. The specifier's worktree
-        must descend from that base: a worktree that is behind is fast-forwarded
-        and one that only holds the pre-merge copy of merged work is reset onto
-        it (old commits kept in a backup ref); anything else is refused, never
-        destroyed. Returns (ok, message)."""
-        if roles is None:
-            roles = roles_from_tsv(self.root / ".swarmforge" / "roles.tsv")
-        if team.team_of(roles) != team.DUO:
-            return False, ("this swarm has a coder: a feature starts with the specifier's "
-                           "git_handoff to the coder, not with `plan start`")
-        try:
-            plan = planlib.load(self.plan_dir)
-        except planlib.PlanError as e:
-            return False, str(e)
-        if planlib.feature_by_id(plan, feature_id) is None:
-            return False, f"Unknown feature '{feature_id}'."
-        base, err = self._targets(plan)
-        if err:
-            return False, err
-        if self._has_origin():
-            fetched = self._g("fetch", "origin", "--prune", timeout=self.t_fetch)
-            if fetched.rc != 0:
-                return False, f"git fetch origin failed: {fetched.err}"
-        target = f"origin/{base}" if self._has_origin() else base
-        head = self._resolve(target)
-        if not head:
-            return False, f"{target} does not resolve"
-        ok, message, _snapshots = self._start(feature_id, roles, head)
-        return ok, message
-
-    def _start(self, feature_id, roles, head, synced=False):
-        """Reserve the feature and every other pending feature of its group on
-        `head`. Returns (ok, message, snapshots). `synced` says the
-        specifier's worktree was already moved onto `head`."""
-        try:
-            with planlib.plan_lock(self.plan_dir, "wave.lock", stale=FLOW_LOCK_STALE_S):
-                return self._start_locked(feature_id, roles, head, synced)
-        except planlib.PlanError as e:
-            return False, str(e), {}
-
-    def _start_locked(self, feature_id, roles, head, synced):
-        plan = planlib.load(self.plan_dir)
-        feature = planlib.feature_by_id(plan, feature_id)
-        members = planlib.group_members(plan, feature)
-        tasks = [feature_id]
-        if feature.get("status") == "pending":
-            tasks = [m["id"] for m in members if m.get("status") == "pending"]
-        errors = []
-        for task in tasks:
-            errors += [e for e in planlib.check_specifier_to_coder(self.plan_dir, task, parallel=True)
-                       if e not in errors]
-        if errors:
-            return False, " ".join(errors), {}
-        waves, detail = {}, ""
-        if len(members) > 1:
-            waves, problem = self._prepare_waves(members, tasks, head)
-            if problem:
-                return False, problem, {}
-        elif not synced:
-            info = roles.get("specifier") or {}
-            name, path = info.get("worktree-name", ""), info.get("worktree-path", "")
-            if path and name not in NO_WORKTREE and not _same_path(path, self.root) and Path(path).is_dir():
-                ok, detail = worktree_ops.ensure_descends(path, f"swarmforge-{name}", head, "specifier")
-                if not ok:
-                    return False, detail, {}
-        errors, snapshots = planlib.reserve_features(
-            self.plan_dir, tasks, head, parallel=True, worktrees=waves)
-        if errors:
-            return False, " ".join(errors), {}
-        for task in tasks:
-            self._log("started", task, head[:10], waves.get(task, detail))
-        if not waves:
-            return True, f"Feature '{feature_id}' started on the base {head[:10]}. {detail}".strip(), snapshots
-        where = ", ".join(f"'{t}' in {self.root / '.worktrees' / waves[t]}" for t in tasks)
-        return True, (f"Group '{planlib.group_of(feature)}' started on the base {head[:10]}: {where}. "
-                      "Work on each feature only inside its own folder."), snapshots
-
-    def _prepare_waves(self, members, tasks, head):
-        """({task: wave name}, '') with every wave on `head`, or ({}, why not).
-        All are checked before any is touched."""
-        used = {m.get("worktree") for m in members
-                if m["id"] not in tasks and m.get("status") in planlib.IN_PROGRESS}
-        free = [w for w in planlib.WAVE_NAMES if w not in used]
-        waves = dict(zip(tasks, free))
-        if len(waves) < len(tasks):
-            return {}, "there is no free wave worktree for every feature of the group"
-        paths = {w: self.root / ".worktrees" / w for w in waves.values()}
-        for wave, path in paths.items():
-            why = worktree_ops.wave_blocker(path, f"swarmforge-{wave}")
-            if why:
-                return {}, (f"the worktree {path} {why}; commit, stash or discard that work "
-                            "and start the feature again")
-        for wave, path in paths.items():
-            ok, message = worktree_ops.prepare_wave(self.root, path, f"swarmforge-{wave}", head)
-            if not ok:
-                return {}, message
-        return waves, ""
 
     def _request_fresh_session(self, role):
         """The next launch of `role` starts a new session (see scheduler.py)."""
@@ -1297,41 +1235,13 @@ class PlanFlow:
                             f"Feature '{merged_id}' was merged. Automatic dispatch is disabled "
                             f"(auto_next=false): hand off the next ready feature yourself.{extra}")
             return f"'{merged_id}' merged; auto_next is off"
-        duo = team.team_of(roles) == team.DUO
-        nxt = planlib.next_ready_feature(plan, duo)
+        nxt = planlib.next_ready_feature(plan)
         if nxt is None:
             self._send_note(roles, f"Feature {merged_id} merged; no feature is ready."[:80],
                             f"Feature '{merged_id}' was merged but no pending feature has all its "
                             f"dependencies merged. Check `swarm-kura plan status`.{extra}")
             return f"'{merged_id}' merged; no feature ready"
         task = nxt["id"]
-        if duo:
-            # The duo's specifier implements the features itself: they are
-            # reserved on the new base, so the note is the dispatch.
-            ok, message, snapshots = self._start(task, roles, head, synced=True)
-            if not ok:
-                self._send_note(roles, f"Feature {merged_id} merged; {task} not dispatched."[:80],
-                                f"The next feature was not started: {message}{extra}")
-                return f"'{merged_id}' merged; dispatch of '{task}' rejected"
-            if planlib.has_groups(plan):
-                self._request_fresh_session("specifier")
-            started = ", ".join(snapshots)
-            if len(planlib.group_members(plan, nxt)) > 1:
-                title = f"Feature {merged_id} merged; started {started}."
-                body = (f"Feature '{merged_id}' was merged. {message} Implement {started} now, "
-                        f"as your role describes.{extra}")
-            else:
-                title = f"Feature {merged_id} merged; {task} started."
-                body = (f"Feature '{merged_id}' was merged and '{task}' was started "
-                        f"automatically on the base {head[:10]}: your worktree is on it. "
-                        f"Implement '{task}' now, as your role describes.{extra}")
-            try:
-                self._send_note(roles, title[:80], body)
-            except Exception:
-                for fid, snapshot in snapshots.items():
-                    planlib.restore_feature(self.plan_dir, fid, snapshot)
-                raise
-            return f"'{merged_id}' merged; started {', '.join(repr(t) for t in snapshots)}"
         # Same gate as a hand-written specifier -> coder handoff (approval, hash,
         # dependencies, one-in-progress), then the same `coding` reservation.
         errors, snapshot = planlib.reserve_feature(self.plan_dir, task, head)
@@ -1383,15 +1293,14 @@ class PlanFlow:
             headers=[("message", message[:80])],
             body=f"Re-read your role and constitution.\n\n{body}")
 
-    def _write_outbox(self, roles, via, sender, to, type_, headers, body):
+    def _write_outbox(self, roles, via, sender, to, type_, headers, body, identity=None):
         info = roles.get(via)
         if not info or not info.get("worktree-path"):
             raise planlib.PlanError(f"Role '{via}' has no worktree to queue a handoff in.")
         outbox = Path(info["worktree-path"]) / ".swarmforge" / "handoffs" / "outbox"
         tmp_dir = outbox / "tmp"
         tmp_dir.mkdir(parents=True, exist_ok=True)
-        stamp = now_id_ts()
-        seq = f"pf{uuid.uuid4().hex[:6]}"
+        stamp, seq = identity or (now_id_ts(), f"pf{uuid.uuid4().hex[:6]}")
         name = f"50_{stamp}_{seq}_from_{sender}_to_{to}.handoff"
         lines = [f"id: {stamp}_{seq}_from_{sender}", f"from: {sender}", f"to: {to}",
                  "priority: 50", f"type: {type_}"]

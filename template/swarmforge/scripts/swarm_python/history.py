@@ -15,6 +15,8 @@ import json
 import re
 from pathlib import Path
 
+from . import plan as planlib
+from . import team
 from .handoff.timefmt import now_iso
 
 HISTORY_DIRNAME = "history"
@@ -142,25 +144,41 @@ def record(state_dir, sender, headers, recipients, body, at=None):
     }
     if headers.get("defects"):
         entry["defects"] = headers["defects"]
-    try:
-        add_to_backlog(state_dir, entry["task"], entry["body"])
-    except (OSError, ValueError):
-        pass
+    plan_id = headers.get("plan_id")
+    if plan_id:
+        entry["plan_id"] = plan_id
+    if plan_id and entry["type"] == "note":
+        lanes = sorted({team.lane_of(role) for role in (sender, *recipients)} - {None})
+        tasks = list(dict.fromkeys(headers[f"lane-{lane}-task"] for lane in lanes
+                                   if headers.get(f"lane-{lane}-task")))
+        if tasks:
+            entry["tasks"] = tasks
+            if len(tasks) == 1:
+                entry["task"] = tasks[0]
+    tasks = entry.get("tasks") or [entry["task"] or "general"]
+    for task in tasks:
+        try:
+            add_to_backlog(state_dir, f"{plan_id}/{task}" if plan_id else task, entry["body"])
+        except (OSError, ValueError):
+            pass
     base = history_dir(state_dir)
     base.mkdir(parents=True, exist_ok=True)
     with (base / HISTORY_FILE).open("a", encoding="utf-8") as f:
         f.write(json.dumps(entry, ensure_ascii=False) + "\n")
-    folder = base / _slug(entry["task"], "general")
-    folder.mkdir(parents=True, exist_ok=True)
-    number = len(list(folder.glob("*.md"))) + 1
-    name = f"{number:03d}-{_slug(sender, 'swarm')}-to-{_slug('-'.join(recipients), 'all')}.md"
-    title = entry["task"] or entry["message"] or entry["type"]
-    meta = [f"- {k}: {entry[k]}" for k in ("at", "type", "commit", "verdict", "defects")
+    if plan_id:
+        base = base / "plans" / (plan_id if planlib.ID_RE.fullmatch(plan_id) else _slug(plan_id, "unknown"))
+    title = ("" if entry.get("tasks") else entry["task"]) or entry["message"] or entry["type"]
+    meta = [f"- {k}: {entry[k]}" for k in ("at", "type", "plan_id", "commit", "verdict", "defects")
             if entry.get(k)]
-    (folder / name).write_text(
-        f"# {sender} → {', '.join(recipients)}: {title}\n\n" + "\n".join(meta)
-        + "\n\n" + (entry["body"] or entry["message"] or "(sin texto)") + "\n",
-        encoding="utf-8")
+    for task in tasks:
+        folder = base / (task if plan_id and planlib.ID_RE.fullmatch(task) else _slug(task, "general"))
+        folder.mkdir(parents=True, exist_ok=True)
+        number = len(list(folder.glob("*.md"))) + 1
+        name = f"{number:03d}-{_slug(sender, 'swarm')}-to-{_slug('-'.join(recipients), 'all')}.md"
+        (folder / name).write_text(
+            f"# {sender} → {', '.join(recipients)}: {title}\n\n" + "\n".join(meta)
+            + "\n\n" + (entry["body"] or entry["message"] or "(sin texto)") + "\n",
+            encoding="utf-8")
     return entry
 
 

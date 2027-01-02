@@ -1,0 +1,21 @@
+# Lane delivery
+
+After `swarm-kura plan approve`, the daemon creates `feature/<plan>` on the approved `origin`. With `"auto_next": false` in `plan.json`, approval still bootstraps and pins the general branch, but the daemon does not assign slices; human `plan sync` also respects that setting, as in the quad team, and `plan publish <slice>` publishes an already completed slice without enabling slice dispatch. `base_branch` is the slice PR destination; `target_branch` is the general PR destination (normally `master` or `main`). They are approved separately. An independent plan starts from the remote target. The daemon records the starting commit before trying to create the branch, so it can recover a lost acknowledgement without picking a different start. It does not adopt a pre-existing branch or recreate one that disappears after initialization. Use a distinct plan ID for each plan.
+
+Start with a contract slice for shared interfaces, routes, authorization, or dependencies. Make the independent slices depend on that contract instead of each other. The 400-line estimate is planning guidance, not a dispatch or merge limit.
+
+## Slice PRs and worktrees
+
+The daemon assigns ready slices to free lanes and queues a `work_in` handoff with the plan ID, slice ID, and base commit. A lane's coder and reviewer share `.worktrees/wave-N` for project work but keep their own inboxes. Rework stays on the same wave. A dirty or foreign wave is left alone; if reuse would drop a commit, SwarmForge backs it up under `refs/swarmforge/backup/` first.
+
+A delivered reviewer pass lets the daemon push `swarm/<plan>/<slice>` and open its PR against `feature/<plan>`. If the PR is merged before its first verification read, a verified match of base branch, head branch and commit is still accepted: the slice records `pr_url`, normal merge polling records `mark_merged` once the merge is pinned on the general branch, and an already merged general PR still archives the plan. A mismatched branch, base or commit is never accepted. A failed publication still occupies the lane. Once the PR opens, another non-overlapping slice can reuse that lane, but the first slice's paths stay reserved until its merge reaches the general branch. Dependencies also wait for that merge. For example, after the contract slice merges, three independent slices can run at once, and a fourth can start on the first lane whose PR opens.
+
+If a slice PR was closed without merging, `swarm-kura plan publish <slice>` retries on a fresh branch. To redo the slice instead, close its PR (if any), wait for the daemon to detect the closure, and run `swarm-kura plan rebase <slice>` when its lane has no pending mail. This returns the slice to `pending`; the daemon prepares a safe wave on redispatch. It does not reset the role inbox worktrees. Do not force a slice's status to `merged` to unblock delivery: the daemon requires merge evidence on the approved branch.
+
+## General PRs and the next plan
+
+When every slice is confirmed merged, the daemon opens and verifies `feature/<plan>` into the approved target, then archives the plan under `.swarmforge/plan-archive/<plan>`. The human merges all PRs. Follow-up review fixes belong on the general feature branch, not on the final target.
+
+An independent next plan can start right away from the target. For a dependent plan, set `depends_on_plan` to the archived plan ID and use the same final target. The daemon starts from the prior general branch (or its recorded published commit if the branch was deleted), but waits to open the dependent general PR. The prior PR must be merged with a merge commit, and the target must contain both that merge commit and the dependent plan's pinned starting commit. The merge must include the prior PR's published history. A squash, rebase, ambiguous PR response, or lost ancestry does not release it.
+
+See [Lane general-PR CI](lane-ci.md) for required test checks and optional advisory review. The test workflow should cover both the general target and `feature/**` slice destinations. The advisory reviewer comments only and must not be a required check. The isolated delivery tests use Git worktrees, a bare origin, and a mock `gh`; a live three-lane trial and CI review require real accounts and explicit permission to publish.

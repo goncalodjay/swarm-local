@@ -6,6 +6,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent.parent))
 
 import os
 
+from swarm_python import team
 from swarm_python.handoff.format import header_field, header_value, set_header
 from swarm_python.handoff.inbox import (
     batch_dirs,
@@ -15,7 +16,7 @@ from swarm_python.handoff.inbox import (
     print_batch,
     print_task,
 )
-from swarm_python.handoff.project import inbox_dir
+from swarm_python.handoff.project import inbox_dir, lane_mail_identity
 from swarm_python.handoff.roles import role_known, role_receive_mode
 from swarm_python.handoff.timefmt import now_iso
 
@@ -36,10 +37,45 @@ def ensure_inbox_dirs():
     return new_dir, in_process_dir
 
 
-def run_task_mode():
+def lane_binding(role):
+    if team.lane_of(role) is None:
+        return None
+    return (os.environ.get("SWARMFORGE_PLAN_ID") or "", os.environ.get("SWARMFORGE_SLICE") or "")
+
+
+def matching(files, role, binding):
+    return [p for p in files if lane_mail_identity(p, role) == binding] if binding else files
+
+
+def read_lane_note(new_dir, role, binding):
+    for note in matching(handoff_files(new_dir), role, binding):
+        if header_field(note, "type") != "note":
+            continue
+        target = new_dir.with_name("completed") / note.name
+        if target.exists():
+            fail(2, f"AMBIGUOUS_TASK_STATE: completed file already exists: {target}")
+        now = now_iso()
+        note.rename(target)
+        set_header(target, "dequeued_at", now)
+        set_header(target, "completed_at", now)
+        print_task(target)
+        return True
+    return False
+
+
+def run_task_mode(role, binding):
     new_dir, in_process_dir = ensure_inbox_dirs()
     in_process_batches = batch_dirs(in_process_dir)
     in_process_files = handoff_files(in_process_dir)
+    if binding:
+        current = [*in_process_files, *(p for batch in in_process_batches for p in handoff_files(batch))]
+        if len(matching(current, role, binding)) != len(current):
+            print("NO_TASK")
+            return
+        if (len(in_process_files) == 1 and not in_process_batches
+                and header_field(in_process_files[0], "type") == "git_handoff"
+                and read_lane_note(new_dir, role, binding)):
+            return
 
     if len(in_process_batches) == 1 and not in_process_files and is_group_batch(in_process_batches[0]):
         print_batch(in_process_batches[0])
@@ -60,15 +96,15 @@ def run_task_mode():
         )
 
     if len(in_process_files) == 1:
-        print_task(in_process_files[0])
+        print_task(in_process_files[0], "" if binding else None)
         return
 
-    new_files = handoff_files(new_dir)
+    new_files = matching(handoff_files(new_dir), role, binding)
     if not new_files:
         print("NO_TASK")
         return
 
-    group = header_field(new_files[0], "group")
+    group = None if binding else header_field(new_files[0], "group")
     together = [f for f in new_files if group and header_field(f, "group") == group]
     if len(together) > 1:
         take_batch(in_process_dir, together)
@@ -84,10 +120,10 @@ def run_task_mode():
 
     source.rename(target)
     set_header(target, "dequeued_at", now_iso())
-    print_task(target)
+    print_task(target, "" if binding else None)
 
 
-def run_batch_mode():
+def run_batch_mode(role, binding):
     new_dir, in_process_dir = ensure_inbox_dirs()
     in_process_batches = batch_dirs(in_process_dir)
     in_process_files = handoff_files(in_process_dir)
@@ -107,10 +143,19 @@ def run_batch_mode():
         )
 
     if len(in_process_batches) == 1:
-        print_batch(in_process_batches[0])
+        batch = in_process_batches[0]
+        if binding:
+            files = handoff_files(batch)
+            if len(matching(files, role, binding)) != len(files):
+                print("NO_TASK")
+                return
+            if (any(header_field(p, "type") == "git_handoff" for p in files)
+                    and read_lane_note(new_dir, role, binding)):
+                return
+        print_batch(batch)
         return
 
-    new_files = handoff_files(new_dir)
+    new_files = matching(handoff_files(new_dir), role, binding)
     if not new_files:
         print("NO_TASK")
         return
@@ -147,10 +192,11 @@ def main():
         fail(1, f"Unknown role: {role}")
 
     mode = role_receive_mode(role)
+    binding = lane_binding(role)
     if mode == "task":
-        run_task_mode()
+        run_task_mode(role, binding)
     elif mode == "batch":
-        run_batch_mode()
+        run_batch_mode(role, binding)
     else:
         fail(2, f"INVALID_RECEIVE_MODE: {mode} for role {role}")
 

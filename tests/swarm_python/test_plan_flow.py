@@ -1201,6 +1201,19 @@ class CliTests(FlowCase):
         self.assertEqual(code, 1)
         self.assertIn("final commit", err)
 
+    def test_quad_rebase_returns_slice_to_manual_coder_handoff(self):
+        (self.root / ".swarmforge" / "roles.tsv").write_text(
+            "".join(f"{r}\t{i['worktree-name']}\t{i['worktree-path']}\n" for r, i in self.roles.items()),
+            encoding="utf-8")
+        code, out, err = self.run_cli(["rebase", "a"])
+        self.assertEqual((code, out, err), (
+            0, f"Feature 'a' is back in 'pending' and the coder's worktree is on the base commit "
+               f"{self.base_head[:10]}.Hand it to the coder again (the specifier does it through the normal handoff).\n", "",
+        ))
+        self.assertEqual(self.feat("a")["status"], "pending")
+        self.assertEqual(self.feat("a")["review_rounds"], 0)
+        self.assertEqual(git(self.roles["coder"]["worktree-path"], "rev-parse", "HEAD"), self.base_head)
+
     def test_sync_is_human_only_and_runs_the_poll(self):
         self.assertEqual(self.run_cli(["sync"], {"SWARMFORGE_ROLE": "coder"})[0], 3)
         self.deliver_completion()
